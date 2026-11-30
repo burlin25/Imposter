@@ -33,9 +33,9 @@ export const TopicSelectionScreen: React.FC = () => {
                 animate={{ scale: [1, 1.05, 1], opacity: [0.8, 1, 0.8] }}
                 transition={{ repeat: Infinity, duration: 3 }}
                >
-                <Avatar seed={host?.avatarSeed || '0'} url={host?.avatarUrl} size="xl" className="mb-8 shadow-2xl border-4 border-white/10" />
+                <Avatar seed={state.config.incognitoHost ? 'hidden-host' : host?.avatarSeed || '0'} url={state.config.incognitoHost ? undefined : host?.avatarUrl} size="xl" className="mb-8 shadow-2xl border-4 border-white/10" />
                </motion.div>
-               <h2 className="text-2xl font-black text-white mb-2 uppercase tracking-tighter">Waiting for {host?.name || 'Host'}...</h2>
+               <h2 className="text-2xl font-black text-white mb-2 uppercase tracking-tighter">Waiting for {state.config.incognitoHost ? 'the host' : host?.name || 'Host'}...</h2>
                <p className="text-slate-400 text-sm font-medium">They are crafting the secret mission.</p>
                <div className="mt-10">
                    <div className="w-12 h-12 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto shadow-[0_0_20px_rgba(99,102,241,0.3)]"></div>

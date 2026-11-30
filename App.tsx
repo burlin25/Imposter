@@ -114,7 +114,7 @@ const RoleRevealScreen: React.FC = () => {
     
     if (!me) return <div className="text-white text-center mt-20">Reconnecting...</div>;
 
-    if (me.isHost) {
+    if (me.isHost && !state.config.incognitoHost) {
         return (
             <motion.div 
                 initial={{ opacity: 0 }}
@@ -162,7 +162,7 @@ const RoleRevealScreen: React.FC = () => {
                     <p className="text-slate-400 text-sm italic">"Waiting for the other investigators to prepare..."</p>
                 </div>
                 <div className="flex gap-4 justify-center">
-                    {state.players.filter(p => !p.isBot && !p.isHost).map(p => (
+                    {state.players.filter(p => !p.isBot && (!p.isHost || state.config.incognitoHost)).map(p => (
                         <motion.div 
                             key={p.id} 
                             animate={{ 

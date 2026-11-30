@@ -39,6 +39,7 @@ export interface Clue {
 
 export interface GameConfig {
   mode: 'IN_PERSON' | 'PHONE';
+  incognitoHost?: boolean;
   imposterCount: number;
   cycles: number; 
 }

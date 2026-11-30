@@ -155,6 +155,11 @@ export const LobbyScreen: React.FC = () => {
             </div>
         </div>
 
+        <label className="flex items-center justify-between gap-4 p-4 rounded-2xl bg-white/5 text-white">
+          <span>Incognito Host<span className="block text-xs text-slate-400">Hide the round host so they can give clues and compete.</span></span>
+          <input type="checkbox" checked={!!config.incognitoHost} disabled={!isNetworkHost} onChange={e => handleConfigChange({ incognitoHost: e.target.checked })} aria-label="Incognito Host" />
+        </label>
+
         {isNetworkHost ? (
             <Button 
                 fullWidth 

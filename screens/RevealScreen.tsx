@@ -44,7 +44,7 @@ export const RevealScreen: React.FC = () => {
              </div>
 
              <div className="grid grid-cols-2 sm:grid-cols-3 gap-8 max-w-2xl mx-auto">
-                {players.filter(p => !p.isHost).map((p, i) => (
+                {players.filter(p => (!p.isHost || state.config.incognitoHost)).map((p, i) => (
                     <motion.div 
                         key={p.id} 
                         initial={{ scale: 0.8, opacity: 0 }}

@@ -13,10 +13,10 @@ export const VotingScreen: React.FC = () => {
 
   const myVote = myPlayerId ? votes[myPlayerId] : null;
   // Voters are everyone except the host
-  const voters = players.filter(p => !p.isHost && !p.isDisconnected);
-  const candidates = players.filter(p => !p.isHost && p.id !== myPlayerId);
+  const voters = players.filter(p => (!p.isHost || state.config.incognitoHost) && !p.isDisconnected);
+  const candidates = players.filter(p => (!p.isHost || state.config.incognitoHost) && p.id !== myPlayerId);
 
-  if (amIGameHost) {
+  if (amIGameHost && !state.config.incognitoHost) {
       const voteCount = voters.filter(p => votes[p.id]).length;
       return (
           <div className="min-h-screen bg-game-bg flex flex-col items-center justify-center p-6 text-center">

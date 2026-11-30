@@ -180,7 +180,7 @@ export const ImposterGuessScreen: React.FC = () => {
                     className="flex flex-col items-center gap-6"
                   >
                       <div className="relative">
-                        <Avatar seed={host?.avatarSeed || '0'} url={host?.avatarUrl} size="md" className="ring-4 ring-indigo-500/20" />
+                        <Avatar seed={state.config.incognitoHost ? 'hidden-host' : host?.avatarSeed || '0'} url={state.config.incognitoHost ? undefined : host?.avatarUrl} size="md" className="ring-4 ring-indigo-500/20" />
                         <motion.div 
                             animate={{ scale: [1, 1.2, 1], opacity: [0.1, 0.3, 0.1] }}
                             transition={{ repeat: Infinity, duration: 2 }}
