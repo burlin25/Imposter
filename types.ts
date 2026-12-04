@@ -51,6 +51,7 @@ export interface GameState {
   gameCode: string;
   phase: GamePhase;
   players: Player[];
+  waitingPlayers?: Player[];
   config: GameConfig;
   
   currentTurnIndex: number;

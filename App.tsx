@@ -35,8 +35,8 @@ const ConnectionBanner: React.FC = () => {
 };
 
 const RecoveryOverlay: React.FC = () => {
-    const { state, isNetworkHost, handlePlayerRecovery } = useGame();
-    if (!state.disconnectedPlayerId) return null;
+    const { state, isNetworkHost, handlePlayerRecovery, myPlayerId } = useGame();
+    if (!state.disconnectedPlayerId || state.waitingPlayers?.some(p => p.id === myPlayerId)) return null;
 
     const droppedPlayer = state.players.find(p => p.id === state.disconnectedPlayerId);
     if (!droppedPlayer) return null;
@@ -69,7 +69,7 @@ const RecoveryOverlay: React.FC = () => {
                     <p className="text-slate-400 text-sm mb-8">
                         {isNetworkHost
                             ? "Connection lost. You can wait for them to return, or take action below." 
-                            : "Waiting for the host or for the player to rejoin. The session will stay open indefinitely."}
+                            : "Waiting for the host or for the player to rejoin."}
                     </p>
 
                     {isNetworkHost ? (
@@ -273,11 +273,24 @@ const RoleRevealScreen: React.FC = () => {
 }
 
 const GameRouter: React.FC = () => {
-  const { state } = useGame();
+  const { state, myPlayerId } = useGame();
   
   useEffect(() => {
     audioService.playMusic('lobby');
   }, []);
+
+  const waitingPlayer = state.waitingPlayers?.find(p => p.id === myPlayerId);
+  if (waitingPlayer) {
+    return (
+      <div className="min-h-screen bg-game-bg flex flex-col items-center justify-center gap-4 p-6 text-center">
+        <h2 className="text-3xl font-black text-white">You’re in the room</h2>
+        <p className="text-slate-300">
+          {state.phase === GamePhase.WINNER ? 'You’ll join when the host starts a new game.' : 'You’ll join when the next round starts.'}
+        </p>
+        <p className="text-sm text-indigo-300">Score: {waitingPlayer.score}</p>
+      </div>
+    );
+  }
 
   return (
         <div

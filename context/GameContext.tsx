@@ -50,6 +50,9 @@ const INITIAL_STATE: GameState = {
 };
 
 const PEER_PREFIX = 'imposter-deduction-v3-stable-';
+const DISCONNECT_GRACE_MS = 45_000;
+const RECONNECT_DELAYS_MS = [1200, 3000, 6000];
+const playerNameKey = (name: string) => name.trim().toLowerCase();
 const ICE_SERVERS = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
   { urls: 'stun:global.stun.twilio.com:3478' }
@@ -70,6 +73,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // room current instead of closing over the state from the initial render.
   const stateRef = useRef<GameState>(INITIAL_STATE);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const admittedConnections = useRef(new Map<DataConnection, string>());
+  const disconnectTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const disconnectedScores = useRef(new Map<string, number>());
+  const retiredScores = useRef(new Map<string, number>());
 
   useEffect(() => {
     stateRef.current = state;
@@ -230,28 +237,40 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const processAction = (action: GameAction, currentState: GameState): GameState => {
     switch (action.type) {
-        case 'JOIN_REQUEST':
+        case 'JOIN_REQUEST': {
+            const waiting = currentState.waitingPlayers ?? [];
             const existingIdx = currentState.players.findIndex(p => p.id === action.player.id);
             if (existingIdx !== -1) {
                 const updatedPlayers = [...currentState.players];
                 updatedPlayers[existingIdx] = {
                     ...updatedPlayers[existingIdx],
-                    name: action.player.name || updatedPlayers[existingIdx].name,
                     avatarUrl: action.player.avatarUrl || updatedPlayers[existingIdx].avatarUrl,
+                    score: action.player.score,
+                    isBot: false,
                     isDisconnected: false
                 };
-                return { ...currentState, players: updatedPlayers, disconnectedPlayerId: currentState.disconnectedPlayerId === action.player.id ? null : currentState.disconnectedPlayerId };
+                return { ...currentState, players: updatedPlayers, disconnectedPlayerId: updatedPlayers.find(p => p.isDisconnected)?.id ?? null };
             }
-            // A new identity may enter while the room is forming, but joining
-            // a live round would change clue/vote totals without a role reveal.
-            if (currentState.phase !== GamePhase.LOBBY) return currentState;
-            return { ...currentState, players: [...currentState.players, action.player] };
+            const nextWaiting = waiting.filter(p => p.id !== action.player.id);
+            if (currentState.phase === GamePhase.LOBBY || currentState.phase === GamePhase.TOPIC_SELECTION) {
+                return { ...currentState, players: [...currentState.players, action.player], waitingPlayers: nextWaiting };
+            }
+            // Freeze the lineup once roles are assigned. New players can
+            // connect now and get their role with everyone else next round.
+            return { ...currentState, waitingPlayers: [...nextWaiting, action.player] };
+        }
         
         case 'PLAYER_DISCONNECTED':
+            if (currentState.waitingPlayers?.some(p => p.id === action.playerId)) {
+                return {
+                    ...currentState,
+                    waitingPlayers: currentState.waitingPlayers.map(p => p.id === action.playerId ? { ...p, isDisconnected: true } : p)
+                };
+            }
             if (!currentState.players.some(p => p.id === action.playerId && !p.isDisconnected)) return currentState;
             return {
                 ...currentState,
-                disconnectedPlayerId: action.playerId,
+                disconnectedPlayerId: currentState.disconnectedPlayerId ?? action.playerId,
                 players: currentState.players.map(p => p.id === action.playerId ? { ...p, isDisconnected: true } : p)
             };
 
@@ -275,7 +294,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 }));
                 const newState = {
                     ...currentState,
-                    disconnectedPlayerId: currentState.disconnectedPlayerId === action.playerId ? null : currentState.disconnectedPlayerId,
+                    disconnectedPlayerId: remappedPlayers.find(p => p.isDisconnected)?.id ?? null,
                     currentHostId: nextHostId,
                     players: remappedPlayers
                 };
@@ -311,7 +330,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             } else {
                 return {
                     ...currentState,
-                    disconnectedPlayerId: null,
+                    disconnectedPlayerId: currentState.players.find(p => p.isDisconnected && p.id !== action.playerId)?.id ?? null,
                     players: currentState.players.map(p => p.id === action.playerId ? { ...p, isDisconnected: false, isBot: true } : p)
                 };
             }
@@ -499,21 +518,24 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 if (currentState.phase === GamePhase.ROLE_REVEAL) {
                     return { ...currentState, players: updatedPlayers.map(p => ({ ...p, isReady: false })), phase: currentState.config.mode === 'IN_PERSON' ? GamePhase.ROUND_STARTER : GamePhase.CLUES };
                 }
+                const waiting = currentState.waitingPlayers ?? [];
+                const nextPlayers = [...updatedPlayers, ...waiting.filter(p => !p.isDisconnected)];
                 let nextPastHosts = [...currentState.pastHostIds];
                 let nextCycle = currentState.currentCycle;
-                let availableHosts = currentState.players.filter(p => !nextPastHosts.includes(p.id));
+                let availableHosts = nextPlayers.filter(p => !p.isDisconnected && !nextPastHosts.includes(p.id));
                 if (availableHosts.length === 0) {
                     if (nextCycle < currentState.config.cycles) {
                         nextCycle += 1;
                         nextPastHosts = [];
-                        availableHosts = [...currentState.players];
+                        availableHosts = nextPlayers.filter(p => !p.isDisconnected);
                     } else {
                         const sorted = [...updatedPlayers].sort((a,b) => b.score - a.score);
                         return { ...currentState, players: updatedPlayers, winningPlayerId: sorted[0].id, phase: GamePhase.WINNER };
                     }
                 }
                 const nextHost = availableHosts[Math.floor(Math.random() * availableHosts.length)];
-                return { ...currentState, players: updatedPlayers.map(p => ({ ...p, isHost: p.id === nextHost.id, isImposter: false, isReady: false, voteCount: 0 })), currentHostId: nextHost.id, pastHostIds: [...nextPastHosts, nextHost.id], currentCycle: nextCycle, phase: GamePhase.TOPIC_SELECTION, clues: [], votes: {}, topic: '', imposterGuess: null, imposterGuessCorrect: null };
+                if (!nextHost) return { ...currentState, players: updatedPlayers };
+                return { ...currentState, players: nextPlayers.map(p => ({ ...p, isHost: p.id === nextHost.id, isImposter: false, isReady: false, voteCount: 0 })), waitingPlayers: waiting.filter(p => p.isDisconnected), currentHostId: nextHost.id, pastHostIds: [...nextPastHosts, nextHost.id], currentCycle: nextCycle, phase: GamePhase.TOPIC_SELECTION, clues: [], votes: {}, topic: '', imposterGuess: null, imposterGuessCorrect: null };
              }
              return { ...currentState, players: updatedPlayers };
         }
@@ -525,7 +547,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                  phase: GamePhase.LOBBY,
                  // Keep the existing PeerJS room and crew connected so
                  // PLAY AGAIN is a real lobby reset instead of an empty room.
-                 players: currentState.players.map(p => ({
+                 players: [...currentState.players, ...(currentState.waitingPlayers ?? [])].filter(p => !p.isDisconnected).map(p => ({
                      ...p,
                      isHost: false,
                      isImposter: false,
@@ -545,6 +567,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Invalid or duplicate packets are intentionally ignored. This is vital
     // after a browser briefly reconnects and replays a click.
     if (processed === stateRef.current) return;
+    if (action.type === 'RECOVER_PLAYER' && action.recoveryAction === 'KICK') {
+      const removed = stateRef.current.players.find(p => p.id === action.playerId);
+      const savedScore = disconnectedScores.current.get(action.playerId);
+      if (removed && savedScore !== undefined) {
+        retiredScores.current.set(playerNameKey(removed.name), savedScore);
+        disconnectedScores.current.delete(action.playerId);
+      }
+    }
+    if (action.type === 'RESET_GAME') {
+      disconnectedScores.current.clear();
+      retiredScores.current.clear();
+    }
     const nextState = { ...processed, syncVersion: stateRef.current.syncVersion + 1 };
     stateRef.current = nextState;
     setState(nextState);
@@ -557,24 +591,76 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const handleHostConnection = (conn: DataConnection) => {
-    connectionsRef.current.push(conn);
-    conn.on('open', () => conn.send({ type: 'SYNC_STATE', state: stateRef.current }));
     conn.on('data', (data: unknown) => {
-      const message = data as { type?: string };
-      if (message?.type === 'JOIN_REQUEST' && stateRef.current.phase !== GamePhase.LOBBY) {
-        const player = (data as Extract<GameAction, { type: 'JOIN_REQUEST' }>).player;
-        if (!stateRef.current.players.some(existing => existing.id === player.id)) {
-          conn.send({ type: 'JOIN_REJECTED', message: 'This game is already in progress.' });
+      const message = data as GameAction | null;
+      const roster = stateRef.current.players;
+      if (message?.type === 'JOIN_REQUEST') {
+        if (admittedConnections.current.has(conn)) return;
+        const requested = message.player;
+        if (typeof requested?.id !== 'string' || typeof requested.name !== 'string') return;
+        const name = requested.name.trim();
+        const nameKey = playerNameKey(name);
+        const seats = [...roster, ...(stateRef.current.waitingPlayers ?? [])].filter(
+          p => !p.isBot || disconnectedScores.current.has(p.id)
+        );
+        const matchingName = seats.filter(p => playerNameKey(p.name) === nameKey);
+        const sameId = seats.find(p => p.id === requested.id && (!nameKey || playerNameKey(p.name) === nameKey));
+        const previousSeat = sameId ?? (matchingName.length === 1 && (
+          matchingName[0].isDisconnected || disconnectedScores.current.has(matchingName[0].id)
+        ) ? matchingName[0] : undefined);
+        if ((!name && !sameId) || (!previousSeat && matchingName.length > 0)) {
+          conn.send({ type: 'JOIN_REJECTED', message: name ? 'That name is already in use. Choose a different name.' : 'Enter your name to join this room.' });
           return;
         }
+        const player: Player = {
+          id: previousSeat?.id ?? requested.id,
+          name: previousSeat?.name ?? name,
+          avatarSeed: previousSeat?.avatarSeed ?? requested.avatarSeed,
+          avatarUrl: requested.avatarUrl ?? previousSeat?.avatarUrl,
+          isHost: false, isImposter: false, isBot: false, isReady: false, voteCount: 0,
+          score: previousSeat
+            ? disconnectedScores.current.get(previousSeat.id) ?? previousSeat.score
+            : retiredScores.current.get(nameKey) ?? 0
+        };
+        if (!previousSeat && [...roster, ...(stateRef.current.waitingPlayers ?? [])].some(p => p.id === player.id)) {
+          conn.send({ type: 'JOIN_REJECTED', message: 'This player session is already in use.' });
+          return;
+        }
+
+        admittedConnections.current.set(conn, player.id);
+        connectionsRef.current.push(conn);
+        clearTimeout(disconnectTimers.current.get(player.id));
+        disconnectTimers.current.delete(player.id);
+        disconnectedScores.current.delete(player.id);
+        retiredScores.current.delete(nameKey);
+        for (const [other, id] of admittedConnections.current) {
+          if (other !== conn && id === player.id) other.close();
+        }
+        conn.send({ type: 'JOIN_ACCEPTED', playerId: player.id });
+        applyHostAction({ type: 'JOIN_REQUEST', player });
+        return;
       }
-      if (message?.type !== 'SYNC_STATE') applyHostAction(data as GameAction);
+      const admittedId = admittedConnections.current.get(conn);
+      if (message && message.type !== 'SYNC_STATE' && roster.some(p => p.id === admittedId && !p.isBot)) {
+        applyHostAction(message);
+      }
     });
     conn.on('close', () => {
       connectionsRef.current = connectionsRef.current.filter(candidate => candidate !== conn);
-      const playerId = (conn as any).metadata?.playerId as string | undefined;
-      const hasAnotherConnection = playerId && connectionsRef.current.some(candidate => candidate.open && (candidate as any).metadata?.playerId === playerId);
-      if (playerId && !hasAnotherConnection) applyHostAction({ type: 'PLAYER_DISCONNECTED', playerId });
+      const playerId = admittedConnections.current.get(conn);
+      admittedConnections.current.delete(conn);
+      if (!playerId || [...admittedConnections.current.values()].includes(playerId)) return;
+
+      const active = stateRef.current.players.find(p => p.id === playerId);
+      if (!active) {
+        applyHostAction({ type: 'PLAYER_DISCONNECTED', playerId });
+        return;
+      }
+      disconnectedScores.current.set(playerId, active.score);
+      disconnectTimers.current.set(playerId, setTimeout(() => {
+        disconnectTimers.current.delete(playerId);
+        applyHostAction({ type: 'PLAYER_DISCONNECTED', playerId });
+      }, DISCONNECT_GRACE_MS));
     });
   };
 
@@ -584,15 +670,26 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     else sessionStorage.removeItem('imposter_avatarUrl');
   };
 
-  const connectToHost = (code: string, player: Player, onReady?: () => void, onFailure?: (error: Error) => void) => {
+  const connectToHost = (code: string, player: Player, onReady?: () => void, onFailure?: (error: Error) => void, retry = 0) => {
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-    if (peerRef.current) peerRef.current.destroy();
     hostConnRef.current = null;
+    if (peerRef.current) peerRef.current.destroy();
     expectedRoomRef.current = code.toUpperCase();
     setConnectionStatus('reconnecting');
     const peer = new Peer({ debug: 1, config: { iceServers: ICE_SERVERS } });
     peerRef.current = peer;
     let settled = false;
+    let acceptedId = player.id;
+    const scheduleRetry = (attempt: number) => {
+      if (attempt >= RECONNECT_DELAYS_MS.length) {
+        setConnectionStatus('offline');
+        return;
+      }
+      setConnectionStatus('reconnecting');
+      reconnectTimerRef.current = setTimeout(() => {
+        connectToHost(code, { ...player, id: acceptedId }, undefined, () => scheduleRetry(attempt + 1), attempt + 1);
+      }, RECONNECT_DELAYS_MS[attempt]);
+    };
     const fail = (error: Error) => {
       if (settled || peerRef.current !== peer) return;
       settled = true;
@@ -603,22 +700,25 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setConnectionStatus('offline');
       onFailure?.(error);
     };
-    const timeout = setTimeout(() => fail(new Error('Could not connect to the host. Ask them to keep the lobby open, then try joining again.')), 20000);
+    const timeout = setTimeout(() => fail(new Error('Could not connect to the host. Ask them to keep the lobby open, then try joining again.')), retry ? 10_000 : 20_000);
     peer.on('open', () => {
       const conn = peer.connect(PEER_PREFIX + code.toUpperCase(), { reliable: true, metadata: { playerId: player.id } });
       conn.on('open', () => {
         if (settled || peerRef.current !== peer) return;
         hostConnRef.current = conn;
         setIsHost(false);
-        setMyPlayerId(player.id);
         // Re-registering is what clears the host's disconnected marker and
         // guarantees a fresh snapshot after a reload.
         conn.send({ type: 'JOIN_REQUEST', player });
       });
       conn.on('data', (data: unknown) => {
-        const message = data as { type?: string; state?: GameState; message?: string };
+        const message = data as { type?: string; state?: GameState; message?: string; playerId?: string };
         if (peerRef.current !== peer) return;
-        if (message?.type === 'SYNC_STATE' && message.state && (settled || message.state.players.some(p => p.id === player.id && !p.isDisconnected))) {
+        if (!settled && message?.type === 'JOIN_ACCEPTED' && message.playerId) acceptedId = message.playerId;
+        if (message?.type === 'SYNC_STATE' && message.state?.gameCode === code.toUpperCase() && (
+          settled || [...message.state.players, ...(message.state.waitingPlayers ?? [])].some(p => p.id === acceptedId && !p.isDisconnected)
+        )) {
+          setMyPlayerId(acceptedId);
           acceptSnapshot(message.state);
           if (!settled) {
             settled = true;
@@ -631,7 +731,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           expectedRoomRef.current = null;
           stateRef.current = INITIAL_STATE;
           setState(INITIAL_STATE);
-          fail(new Error(message.message || 'This game is already in progress.'));
+          fail(new Error(message.message || 'The host could not add you to this room.'));
         }
       });
       conn.on('close', () => {
@@ -640,8 +740,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
         if (hostConnRef.current !== conn || !stateRef.current.gameCode) return;
-        setConnectionStatus('reconnecting');
-        reconnectTimerRef.current = setTimeout(() => reconnectGame(code, player.id), 1200);
+        scheduleRetry(0);
       });
       conn.on('error', () => fail(new Error('Connection lost.')));
     });
@@ -675,7 +774,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const joinGame = (code: string, name: string, avatarUrl?: string) => new Promise<void>((resolve, reject) => {
     audioService.playMusic();
-    const playerId = sessionStorage.getItem('imposter_playerId') || Math.random().toString(36).substr(2, 9);
+    const sameSeat = sessionStorage.getItem('imposter_gameCode') === code.toUpperCase()
+      && playerNameKey(sessionStorage.getItem('imposter_playerName') ?? '') === playerNameKey(name);
+    const playerId = (sameSeat && sessionStorage.getItem('imposter_playerId')) || Math.random().toString(36).substr(2, 9);
     const player: Player = { id: playerId, name, avatarSeed: Math.random().toString(), avatarUrl, isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false };
     rememberPlayer(name, avatarUrl);
     connectToHost(code, player, resolve, reject);
@@ -695,8 +796,15 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const leaveGame = () => {
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
-      if (peerRef.current) peerRef.current.destroy();
       hostConnRef.current = null;
+      admittedConnections.current.clear();
+      disconnectTimers.current.forEach(timer => clearTimeout(timer));
+      disconnectTimers.current.clear();
+      disconnectedScores.current.clear();
+      retiredScores.current.clear();
+      const peer = peerRef.current;
+      peerRef.current = null;
+      peer?.destroy();
       connectionsRef.current = [];
       expectedRoomRef.current = null;
       setIsHost(false);
