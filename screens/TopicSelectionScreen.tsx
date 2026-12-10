@@ -4,6 +4,7 @@ import { useGame } from '../context/GameContext';
 import { Button } from '../components/Button';
 import { Avatar } from '../components/Avatar';
 import { Camera } from '../components/Camera';
+import { SignalHunt } from '../components/SignalHunt';
 import { generateGameTopic } from '../services/geminiService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Wand2, Camera as CameraIcon, Image as ImageIcon, Sparkles, UserX, Target, Layers, Play, Loader2 } from 'lucide-react';
@@ -37,10 +38,8 @@ export const TopicSelectionScreen: React.FC = () => {
                 <Avatar seed={incognitoHost ? 'hidden-host' : host?.avatarSeed || '0'} url={incognitoHost ? undefined : host?.avatarUrl} size="xl" className="mb-8 shadow-2xl border-4 border-white/10" />
                </motion.div>
                <h2 className="text-2xl font-black text-white mb-2 uppercase tracking-tighter">Waiting for {incognitoHost ? 'the host' : host?.name || 'Host'}...</h2>
-               <p className="text-slate-400 text-sm font-medium">They are crafting the secret mission.</p>
-               <div className="mt-10">
-                   <div className="w-12 h-12 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto shadow-[0_0_20px_rgba(99,102,241,0.3)]"></div>
-               </div>
+               <p className="text-slate-400 text-sm font-medium">The host is choosing the secret topic.</p>
+               <SignalHunt />
           </div>
       );
   }

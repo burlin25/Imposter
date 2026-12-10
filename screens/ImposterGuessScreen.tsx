@@ -3,7 +3,6 @@ import React, { useState } from 'react';
 import { useGame } from '../context/GameContext';
 import { Button } from '../components/Button';
 import { Avatar } from '../components/Avatar';
-import { SignalHunt } from '../components/SignalHunt';
 import { GamePhase } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, Send, AlertTriangle, ShieldCheck, XCircle, CheckCircle, Loader2, Fingerprint, MessageSquare } from 'lucide-react';
@@ -90,7 +89,7 @@ export const ImposterGuessScreen: React.FC = () => {
               <motion.div 
                 initial={{ scale: 0.5, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
-                className="relative mb-6"
+                className="relative mb-10"
               >
                   <Avatar seed={imposter?.avatarSeed || '0'} url={imposter?.avatarUrl} size="xl" className="border-4 border-red-500/30" />
                   <motion.div 
@@ -117,7 +116,6 @@ export const ImposterGuessScreen: React.FC = () => {
               >
                 {imposter ? `${imposter.name} is typing their final guess.` : 'The Imposter is typing their final guess.'}
               </motion.p>
-              <SignalHunt />
           </div>
       );
   }
