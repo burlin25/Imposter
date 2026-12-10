@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 import { useGame } from '../context/GameContext';
 import { Button } from '../components/Button';
 import { Avatar } from '../components/Avatar';
+import { SignalHunt } from '../components/SignalHunt';
 import { GamePhase } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, Send, AlertTriangle, ShieldCheck, XCircle, CheckCircle, Loader2, Fingerprint, MessageSquare } from 'lucide-react';
@@ -89,7 +90,7 @@ export const ImposterGuessScreen: React.FC = () => {
               <motion.div 
                 initial={{ scale: 0.5, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
-                className="relative mb-10"
+                className="relative mb-6"
               >
                   <Avatar seed={imposter?.avatarSeed || '0'} url={imposter?.avatarUrl} size="xl" className="border-4 border-red-500/30" />
                   <motion.div 
@@ -114,8 +115,9 @@ export const ImposterGuessScreen: React.FC = () => {
                 transition={{ delay: 0.2 }}
                 className="text-slate-400 text-sm font-medium"
               >
-                Waiting for {imposter?.name} to identify the secret topic...
+                {imposter ? `${imposter.name} is typing their final guess.` : 'The Imposter is typing their final guess.'}
               </motion.p>
+              <SignalHunt />
           </div>
       );
   }
@@ -132,7 +134,7 @@ export const ImposterGuessScreen: React.FC = () => {
                   <h2 className="text-5xl font-black text-white mb-2 tracking-tighter uppercase">THE VERDICT</h2>
                   <div className="flex items-center justify-center gap-2 text-red-600 font-black uppercase text-[10px] tracking-[0.4em]">
                     <Fingerprint size={14} />
-                    Host is Judging the Guess
+                    {amIGameHost ? 'Decide whether the guess is correct' : 'The host is deciding if the guess is correct'}
                   </div>
               </motion.div>
 
@@ -189,7 +191,7 @@ export const ImposterGuessScreen: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-2 text-indigo-400 font-black text-sm uppercase tracking-[0.2em] animate-pulse">
                         <Loader2 size={16} className="animate-spin" />
-                        Host verdict pending...
+                        Waiting for the host’s verdict
                       </div>
                   </motion.div>
               )}
