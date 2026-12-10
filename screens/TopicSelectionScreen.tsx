@@ -15,6 +15,7 @@ const CATEGORIES = [
 
 export const TopicSelectionScreen: React.FC = () => {
   const { state, setTopic, amIGameHost } = useGame();
+  const { incognitoHost } = state.config;
   const host = state.players.find(p => p.id === state.currentHostId) || state.players[0];
   
   const [inputTopic, setInputTopic] = useState('');
@@ -33,9 +34,9 @@ export const TopicSelectionScreen: React.FC = () => {
                 animate={{ scale: [1, 1.05, 1], opacity: [0.8, 1, 0.8] }}
                 transition={{ repeat: Infinity, duration: 3 }}
                >
-                <Avatar seed={state.config.incognitoHost ? 'hidden-host' : host?.avatarSeed || '0'} url={state.config.incognitoHost ? undefined : host?.avatarUrl} size="xl" className="mb-8 shadow-2xl border-4 border-white/10" />
+                <Avatar seed={incognitoHost ? 'hidden-host' : host?.avatarSeed || '0'} url={incognitoHost ? undefined : host?.avatarUrl} size="xl" className="mb-8 shadow-2xl border-4 border-white/10" />
                </motion.div>
-               <h2 className="text-2xl font-black text-white mb-2 uppercase tracking-tighter">Waiting for {state.config.incognitoHost ? 'the host' : host?.name || 'Host'}...</h2>
+               <h2 className="text-2xl font-black text-white mb-2 uppercase tracking-tighter">Waiting for {incognitoHost ? 'the host' : host?.name || 'Host'}...</h2>
                <p className="text-slate-400 text-sm font-medium">They are crafting the secret mission.</p>
                <div className="mt-10">
                    <div className="w-12 h-12 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mx-auto shadow-[0_0_20px_rgba(99,102,241,0.3)]"></div>
@@ -47,7 +48,8 @@ export const TopicSelectionScreen: React.FC = () => {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (inputTopic.trim() && selectedCategory) {
-      setTopic(inputTopic.trim(), selectedCategory, topicImage, selectedImposters.length > 0 ? selectedImposters : undefined);
+      const manualImposterIds = !incognitoHost && selectedImposters.length > 0 ? selectedImposters : undefined;
+      setTopic(inputTopic.trim(), selectedCategory, topicImage, manualImposterIds);
     }
   };
 
@@ -209,7 +211,9 @@ export const TopicSelectionScreen: React.FC = () => {
 
                 <div className="h-px bg-white/5" />
 
-                {/* Imposter Selection */}
+                {incognitoHost ? (
+                    <p className="text-sm text-slate-400">The game assigns the Imposter at random.</p>
+                ) : (
                 <div className="space-y-4">
                      <label className="flex items-center gap-2 text-[10px] font-black text-red-400 uppercase tracking-[0.2em] px-1">
                          <UserX size={14} />
@@ -237,6 +241,7 @@ export const TopicSelectionScreen: React.FC = () => {
                          {selectedImposters.length === 0 ? "RANDOM Traitor Assigned" : `${selectedImposters.length} Custom Selection`}
                      </p>
                 </div>
+                )}
 
                 <Button 
                     type="submit" 

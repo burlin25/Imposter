@@ -383,7 +383,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (currentState.phase !== GamePhase.TOPIC_SELECTION) return currentState;
             audioService.playSfx('pop');
             const hostId = currentState.currentHostId;
-            const manualImposterIds = action.manualImposterIds || [];
+            const manualImposterIds = currentState.config.incognitoHost ? [] : (action.manualImposterIds ?? []);
             const players = [...currentState.players];
             const imposterIndices = new Set<number>();
             
