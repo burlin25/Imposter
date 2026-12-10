@@ -1,6 +1,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useGame } from '../context/GameContext';
+import { readGuestSession, type RoomSession } from '../services/roomSession';
 import { Button } from '../components/Button';
 import { Camera } from '../components/Camera';
 import { audioService } from '../services/audioService';
@@ -106,7 +107,7 @@ export const HomeScreen: React.FC = () => {
   const [isConnecting, setIsConnecting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [showTutorial, setShowTutorial] = useState(false);
-  const [activeSession, setActiveSession] = useState<{ code: string, id: string } | null>(null);
+  const [activeSession] = useState<RoomSession | null>(readGuestSession);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -114,12 +115,9 @@ export const HomeScreen: React.FC = () => {
     const urlCode = params.get('code');
     if (urlCode) {
         setJoinCode(urlCode.toUpperCase());
-        setView('JOIN');
+        if (activeSession?.code !== urlCode.toUpperCase()) setView('JOIN');
     }
-    const storedCode = sessionStorage.getItem('imposter_gameCode');
-    const storedId = sessionStorage.getItem('imposter_playerId');
-    if (storedCode && storedId) setActiveSession({ code: storedCode, id: storedId });
-  }, []);
+  }, [activeSession]);
 
   const handleAction = async (callback: () => void) => {
     await audioService.unlock();
@@ -150,6 +148,19 @@ export const HomeScreen: React.FC = () => {
     } catch (err: any) {
         setIsConnecting(false);
         setErrorMsg(err.message || "Failed to create game.");
+    }
+  };
+
+  const handleRejoin = async () => {
+    if (!activeSession || isConnecting) return;
+    void audioService.unlock().catch(() => {});
+    setIsConnecting(true);
+    setErrorMsg('');
+    try {
+        await reconnectGame(activeSession.code, activeSession.id);
+    } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Could not rejoin the room.');
+        setIsConnecting(false);
     }
   };
 
@@ -227,10 +238,12 @@ export const HomeScreen: React.FC = () => {
                         className="bg-indigo-500/10 border border-indigo-500/30 p-4 rounded-2xl flex items-center justify-between shadow-lg"
                     >
                         <div className="text-left">
-                            <p className="text-[10px] text-indigo-400 font-black uppercase tracking-widest">Active Session</p>
+                            <p className="text-[10px] text-indigo-400 font-black uppercase tracking-widest">
+                              {activeSession.name ? `Rejoin as ${activeSession.name}` : 'Previous room'}
+                            </p>
                             <p className="text-white font-mono text-lg font-black">{activeSession.code}</p>
                         </div>
-                        <Button onClick={() => handleAction(() => reconnectGame(activeSession.code, activeSession.id))} className="!py-2 !px-6 text-xs shadow-indigo-500/20 shadow-lg">
+                        <Button onClick={handleRejoin} disabled={isConnecting} className="!py-2 !px-6 text-xs shadow-indigo-500/20 shadow-lg">
                             <div className="flex items-center gap-2">
                                 <RefreshCw size={14} />
                                 REJOIN

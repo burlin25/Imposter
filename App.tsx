@@ -15,7 +15,7 @@ import { Button } from './components/Button';
 import { Settings } from './components/Settings';
 import { audioService } from './services/audioService';
 import { motion, AnimatePresence } from 'framer-motion';
-import { AlertTriangle, UserMinus, Cpu, Wifi, WifiOff } from 'lucide-react';
+import { Wifi, WifiOff } from 'lucide-react';
 
 const ConnectionBanner: React.FC = () => {
     const { connectionStatus, state } = useGame();
@@ -26,83 +26,11 @@ const ConnectionBanner: React.FC = () => {
         <motion.div
             initial={{ y: -48, opacity: 0 }}
             animate={{ y: 0, opacity: 1 }}
-            className={`fixed top-4 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-2 rounded-full px-4 py-2 text-xs font-black uppercase tracking-wider shadow-2xl border ${isReconnecting ? 'bg-amber-500/20 border-amber-300/40 text-amber-100' : 'bg-red-500/20 border-red-300/40 text-red-100'}`}
+            className={`pointer-events-none fixed top-4 left-1/2 -translate-x-1/2 z-[200] flex items-center gap-2 rounded-full px-4 py-2 text-xs font-black uppercase tracking-wider shadow-2xl border ${isReconnecting ? 'bg-amber-500/20 border-amber-300/40 text-amber-100' : 'bg-red-500/20 border-red-300/40 text-red-100'}`}
         >
             {isReconnecting ? <Wifi size={15} className="animate-pulse" /> : <WifiOff size={15} />}
             {isReconnecting ? 'Reconnecting to room…' : 'Connection lost — use Rejoin in Settings'}
         </motion.div>
-    );
-};
-
-const RecoveryOverlay: React.FC = () => {
-    const { state, isNetworkHost, handlePlayerRecovery, myPlayerId } = useGame();
-    if (!state.disconnectedPlayerId || state.waitingPlayers?.some(p => p.id === myPlayerId)) return null;
-
-    const droppedPlayer = state.players.find(p => p.id === state.disconnectedPlayerId);
-    if (!droppedPlayer) return null;
-
-    return (
-        <AnimatePresence>
-            <motion.div 
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[1000] bg-black/80 backdrop-blur-md flex items-center justify-center p-6"
-            >
-                <motion.div 
-                    initial={{ scale: 0.9, opacity: 0, y: 20 }}
-                    animate={{ scale: 1, opacity: 1, y: 0 }}
-                    className="bg-slate-900 border border-red-500/30 p-8 rounded-3xl max-w-sm w-full text-center shadow-2xl"
-                >
-                    <div className="relative mx-auto mb-6 w-24 h-24">
-                        <Avatar seed={droppedPlayer.avatarSeed} url={droppedPlayer.avatarUrl} size="lg" className="grayscale opacity-50" />
-                        <div className="absolute -top-2 -right-2 bg-red-500 rounded-full p-2 shadow-lg">
-                            <WifiOff size={20} className="text-white" />
-                        </div>
-                    </div>
-                    
-                    <h2 className="text-xl font-black text-white mb-2 uppercase tracking-tighter flex items-center justify-center gap-2">
-                        <AlertTriangle className="text-red-500" size={20} />
-                        {droppedPlayer.name} DISCONNECTED
-                    </h2>
-                    
-                    <p className="text-slate-400 text-sm mb-8">
-                        {isNetworkHost
-                            ? "Connection lost. You can wait for them to return, or take action below." 
-                            : "Waiting for the host or for the player to rejoin."}
-                    </p>
-
-                    {isNetworkHost ? (
-                        <div className="flex flex-col gap-3">
-                            <Button variant="primary" fullWidth onClick={() => handlePlayerRecovery(droppedPlayer.id, 'AI')}>
-                                <div className="flex items-center justify-center gap-2">
-                                    <Cpu size={18} />
-                                    REPLACE WITH AI
-                                </div>
-                            </Button>
-                            <Button variant="danger" fullWidth onClick={() => handlePlayerRecovery(droppedPlayer.id, 'KICK')}>
-                                <div className="flex items-center justify-center gap-2">
-                                    <UserMinus size={18} />
-                                    KICK PLAYER
-                                </div>
-                            </Button>
-                            <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest mt-2">Room Code: {state.gameCode}</p>
-                        </div>
-                    ) : (
-                        <div className="flex flex-col items-center gap-4">
-                            <div className="w-full h-1.5 bg-indigo-500/20 rounded-full overflow-hidden">
-                                <motion.div 
-                                    className="h-full bg-indigo-500"
-                                    animate={{ x: ["-100%", "100%"] }}
-                                    transition={{ repeat: Infinity, duration: 1.5, ease: "linear" }}
-                                />
-                            </div>
-                            <p className="text-[10px] text-indigo-400 font-black uppercase tracking-widest animate-pulse">Waiting for host signal...</p>
-                        </div>
-                    )}
-                </motion.div>
-            </motion.div>
-        </AnimatePresence>
     );
 };
 
@@ -325,7 +253,6 @@ const App: React.FC = () => (
   <>
     <Settings />
     <ConnectionBanner />
-    <RecoveryOverlay />
     <GameRouter />
   </>
 );

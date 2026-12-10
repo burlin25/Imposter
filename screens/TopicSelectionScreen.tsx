@@ -17,7 +17,6 @@ const CATEGORIES = [
 export const TopicSelectionScreen: React.FC = () => {
   const { state, setTopic, amIGameHost } = useGame();
   const { incognitoHost } = state.config;
-  const host = state.players.find(p => p.id === state.currentHostId) || state.players[0];
   
   const [inputTopic, setInputTopic] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -31,14 +30,7 @@ export const TopicSelectionScreen: React.FC = () => {
   if (!amIGameHost) {
       return (
           <div className="min-h-screen bg-game-bg flex flex-col items-center justify-center p-6 text-center">
-               <motion.div
-                animate={{ scale: [1, 1.05, 1], opacity: [0.8, 1, 0.8] }}
-                transition={{ repeat: Infinity, duration: 3 }}
-               >
-                <Avatar seed={incognitoHost ? 'hidden-host' : host?.avatarSeed || '0'} url={incognitoHost ? undefined : host?.avatarUrl} size="xl" className="mb-8 shadow-2xl border-4 border-white/10" />
-               </motion.div>
-               <h2 className="text-2xl font-black text-white mb-2 uppercase tracking-tighter">Waiting for {incognitoHost ? 'the host' : host?.name || 'Host'}...</h2>
-               <p className="text-slate-400 text-sm font-medium">The host is choosing the secret topic.</p>
+               <h2 className="text-sm font-semibold text-slate-300">The host is choosing the secret topic.</h2>
                <SignalHunt />
           </div>
       );
@@ -83,7 +75,7 @@ export const TopicSelectionScreen: React.FC = () => {
       }
   };
 
-  const potentialImposters = state.players.filter(p => !p.isHost);
+  const potentialImposters = state.players.filter(p => !p.isHost && !p.isDisconnected);
 
   return (
     <div className="mission-briefing h-[100dvh] bg-game-bg flex flex-col items-center justify-center px-6 pb-[max(1rem,env(safe-area-inset-bottom,0px))] sm:pt-6">

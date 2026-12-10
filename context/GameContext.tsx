@@ -3,6 +3,7 @@ import React, { createContext, useContext, useState, useEffect, useRef } from 'r
 import { GamePhase, GameState, Player, GameConfig, GameContextType } from '../types';
 import Peer, { DataConnection } from 'peerjs';
 import { audioService } from '../services/audioService';
+import { clearRoomSession, readGuestSession, saveRoomSession } from '../services/roomSession';
 import { generateClue, generateHostTopic, generateImposterGuess } from '../services/geminiService';
 
 type GameAction = 
@@ -53,6 +54,14 @@ const PEER_PREFIX = 'imposter-deduction-v3-stable-';
 const DISCONNECT_GRACE_MS = 45_000;
 const RECONNECT_DELAYS_MS = [1200, 3000, 6000];
 const playerNameKey = (name: string) => name.trim().toLowerCase();
+const finishVotingIfReady = (state: GameState): GameState => {
+  const voters = state.players.filter(p => (!p.isHost || state.config.incognitoHost) && !p.isDisconnected);
+  if (!voters.every(p => state.votes[p.id])) return state;
+
+  const votes = Object.values(state.votes);
+  const players = state.players.map(p => ({ ...p, voteCount: votes.filter(id => id === p.id).length }));
+  return { ...state, players, phase: GamePhase.REVEAL };
+};
 const ICE_SERVERS = [
   { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
   { urls: 'stun:global.stun.twilio.com:3478' }
@@ -112,6 +121,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Clues: Bots provide AI-generated clues
     if (state.phase === GamePhase.CLUES) {
         const currentPlayer = state.players[state.currentTurnIndex];
+        if (currentPlayer?.isDisconnected) {
+            dispatch({ type: 'SUBMIT_CLUE', playerId: currentPlayer.id, text: 'Clue skipped while disconnected.' });
+            return;
+        }
         if (currentPlayer && currentPlayer.isBot) {
             const timer = setTimeout(async () => {
                 const role = currentPlayer.isImposter ? 'IMPOSTER' : 'INNOCENT';
@@ -153,6 +166,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Imposter Guess: AI attempts to guess topic
     if (state.phase === GamePhase.IMPOSTER_GUESS) {
         const imposter = state.players.find(p => p.isImposter);
+        if (imposter?.isDisconnected) {
+            dispatch({ type: 'SUBMIT_GUESS', guess: 'No guess' });
+            dispatch({ type: 'JUDGE_GUESS', isCorrect: false });
+            return;
+        }
         if (imposter?.isBot) {
             const timer = setTimeout(async () => {
                 const clues = state.clues.map(c => c.text);
@@ -186,16 +204,6 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
     }
   }, [state.phase, state.currentTurnIndex, isHost, state.players, state.currentHostId, state.votes]);
-
-  useEffect(() => {
-    const storedId = sessionStorage.getItem('imposter_playerId');
-    if (storedId) setMyPlayerId(storedId);
-  }, []);
-
-  useEffect(() => {
-    if (myPlayerId) sessionStorage.setItem('imposter_playerId', myPlayerId);
-    if (state.gameCode) sessionStorage.setItem('imposter_gameCode', state.gameCode);
-  }, [myPlayerId, state.gameCode]);
 
   useEffect(() => {
     if (state.phase === GamePhase.HOME || state.phase === GamePhase.LOBBY) {
@@ -268,18 +276,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 };
             }
             if (!currentState.players.some(p => p.id === action.playerId && !p.isDisconnected)) return currentState;
-            return {
+            return advanceAfterDeparture({
                 ...currentState,
                 disconnectedPlayerId: currentState.disconnectedPlayerId ?? action.playerId,
                 players: currentState.players.map(p => p.id === action.playerId ? { ...p, isDisconnected: true } : p)
-            };
+            });
 
         case 'RECOVER_PLAYER': {
             if (action.recoveryAction === 'KICK') {
                 const kickedIdx = currentState.players.findIndex(p => p.id === action.playerId);
                 if (kickedIdx === -1) return currentState;
                 const remainingPlayers = currentState.players.filter(p => p.id !== action.playerId);
-                const existingHost = remainingPlayers.find(p => p.id === currentState.currentHostId && !p.isDisconnected);
+                const existingHost = remainingPlayers.find(p => p.id === currentState.currentHostId);
                 const needsReplacementHost = !existingHost && currentState.phase !== GamePhase.LOBBY;
                 const replacementHost = needsReplacementHost
                     ? (remainingPlayers.find(p => !p.isDisconnected && !p.isImposter) || remainingPlayers.find(p => !p.isDisconnected))
@@ -298,6 +306,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     currentHostId: nextHostId,
                     players: remappedPlayers
                 };
+
+                if (currentState.players[kickedIdx].isImposter && !remainingPlayers.some(p => p.isImposter)
+                    && currentState.phase !== GamePhase.SCOREBOARD && currentState.phase !== GamePhase.WINNER) {
+                    return { ...newState, phase: GamePhase.SCOREBOARD, imposterGuessCorrect: null, players: remappedPlayers.map(p => ({ ...p, isReady: false })) };
+                }
                 
                 // Keep the turn on the same player when someone before them
                 // leaves. If the active player leaves, move to the next
@@ -316,17 +329,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     }
                 }
 
-                // Removing the last unready player can satisfy the ready
-                // barrier. Re-run the normal barrier transition immediately
-                // so the room does not wait for a click that cannot happen.
-                if ((currentState.phase === GamePhase.ROLE_REVEAL || currentState.phase === GamePhase.SCOREBOARD) && newState.players.length > 0) {
-                    const readyPlayer = newState.players.find(p => p.isReady || p.isBot || p.isDisconnected);
-                    if (readyPlayer && newState.players.every(p => p.isReady || p.isBot || p.isDisconnected)) {
-                        return processAction({ type: 'ACK_ROUND_END', playerId: readyPlayer.id }, newState);
-                    }
-                }
-                
-                return newState;
+                return advanceAfterDeparture(newState);
             } else {
                 return {
                     ...currentState,
@@ -360,10 +363,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         case 'START_GAME': {
             if (currentState.phase !== GamePhase.LOBBY) return currentState;
+            const connected = currentState.players.filter(p => !p.isDisconnected);
+            if (connected.length < 4) return currentState;
             audioService.playSfx('success');
-            if (currentState.players.length < 4) return currentState;
-            const randHostIdx = Math.floor(Math.random() * currentState.players.length);
-            const hostId = currentState.players[randHostIdx].id;
+            const hostId = connected[Math.floor(Math.random() * connected.length)].id;
             return {
                 ...currentState,
                 players: currentState.players.map(p => ({
@@ -381,34 +384,29 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         case 'SET_TOPIC': {
             if (currentState.phase !== GamePhase.TOPIC_SELECTION) return currentState;
-            audioService.playSfx('pop');
             const hostId = currentState.currentHostId;
             const manualImposterIds = currentState.config.incognitoHost ? [] : (action.manualImposterIds ?? []);
             const players = [...currentState.players];
-            const imposterIndices = new Set<number>();
-            
-            if (manualImposterIds.length > 0) {
-                 manualImposterIds.forEach(id => {
-                     const idx = players.findIndex(p => p.id === id);
-                     if (idx !== -1) imposterIndices.add(idx);
-                 });
-            } else {
-                 while (imposterIndices.size < currentState.config.imposterCount) {
-                    const idx = Math.floor(Math.random() * players.length);
-                    if (players[idx].id !== hostId && !imposterIndices.has(idx)) {
-                        imposterIndices.add(idx);
-                    }
+            const candidates = players.filter(p => p.id !== hostId && !p.isDisconnected);
+            if (!candidates.length) return currentState;
+            audioService.playSfx('pop');
+            const selected = candidates.filter(p => manualImposterIds.includes(p.id));
+            if (!selected.length) {
+                const count = Math.min(currentState.config.imposterCount, candidates.length);
+                while (selected.length < count) {
+                    const index = Math.floor(Math.random() * candidates.length);
+                    selected.push(candidates.splice(index, 1)[0]);
                 }
             }
 
-            const newPlayers = players.map((p, idx) => ({
+            const newPlayers = players.map(p => ({
                 ...p,
                 isHost: p.id === hostId,
-                isImposter: imposterIndices.has(idx),
+                isImposter: selected.some(imposter => imposter.id === p.id),
                 isReady: false
             }));
 
-            const eligibleStarters = newPlayers.filter(p => !p.isHost || currentState.config.incognitoHost);
+            const eligibleStarters = newPlayers.filter(p => !p.isDisconnected && (!p.isHost || currentState.config.incognitoHost));
             const tickets: number[] = [];
             eligibleStarters.forEach(p => {
                 const count = p.isImposter ? 1 : 4; 
@@ -462,17 +460,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (!voter || (voter.isHost && !currentState.config.incognitoHost) || voter.isDisconnected || !candidate || (candidate.isHost && !currentState.config.incognitoHost) || candidate.id === voter.id) return currentState;
             audioService.playSfx('vote');
             const newVotes = { ...currentState.votes, [action.voterId]: action.votedForId };
-            const playersWhoMustVote = currentState.players.filter(p => (!p.isHost || currentState.config.incognitoHost) && !p.isDisconnected);
-            const everyoneVoted = playersWhoMustVote.every(p => newVotes[p.id]);
-
-            if (everyoneVoted) {
-                const updatedPlayers = currentState.players.map(p => {
-                    const votesReceived = Object.values(newVotes).filter(id => id === p.id).length;
-                    return { ...p, voteCount: votesReceived };
-                });
-                return { ...currentState, players: updatedPlayers, votes: newVotes, phase: GamePhase.REVEAL };
-            }
-            return { ...currentState, votes: newVotes };
+            return finishVotingIfReady({ ...currentState, votes: newVotes });
         }
         
         case 'START_IMPOSTER_GUESS':
@@ -562,6 +550,17 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const advanceAfterDeparture = (nextState: GameState): GameState => {
+    if (nextState.phase === GamePhase.VOTING) return finishVotingIfReady(nextState);
+    if (nextState.phase === GamePhase.ROLE_REVEAL || nextState.phase === GamePhase.SCOREBOARD) {
+      const connected = nextState.players.filter(p => !p.isDisconnected);
+      if (connected.length && connected.every(p => p.isReady || p.isBot)) {
+        return processAction({ type: 'ACK_ROUND_END', playerId: connected[0].id }, nextState);
+      }
+    }
+    return nextState;
+  };
+
   const applyHostAction = (action: GameAction) => {
     const processed = processAction(action, stateRef.current);
     // Invalid or duplicate packets are intentionally ignored. This is vital
@@ -592,7 +591,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const handleHostConnection = (conn: DataConnection) => {
     conn.on('data', (data: unknown) => {
-      const message = data as GameAction | null;
+      const message = data as GameAction | { type: 'LEAVE_ROOM' } | null;
       const roster = stateRef.current.players;
       if (message?.type === 'JOIN_REQUEST') {
         if (admittedConnections.current.has(conn)) return;
@@ -634,14 +633,25 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         disconnectedScores.current.delete(player.id);
         retiredScores.current.delete(nameKey);
         for (const [other, id] of admittedConnections.current) {
-          if (other !== conn && id === player.id) other.close();
+          if (other !== conn && id === player.id) {
+            admittedConnections.current.delete(other);
+            other.close();
+          }
         }
         conn.send({ type: 'JOIN_ACCEPTED', playerId: player.id });
         applyHostAction({ type: 'JOIN_REQUEST', player });
         return;
       }
       const admittedId = admittedConnections.current.get(conn);
-      if (message && message.type !== 'SYNC_STATE' && roster.some(p => p.id === admittedId && !p.isBot)) {
+      if (message?.type === 'LEAVE_ROOM' && admittedId) {
+        const departing = roster.find(p => p.id === admittedId);
+        if (departing && !departing.isDisconnected) disconnectedScores.current.set(admittedId, departing.score);
+        applyHostAction({ type: 'PLAYER_DISCONNECTED', playerId: admittedId });
+        return;
+      }
+      if (message && message.type !== 'LEAVE_ROOM' && message.type !== 'SYNC_STATE'
+          && message.type !== 'PLAYER_DISCONNECTED' && message.type !== 'RECOVER_PLAYER'
+          && roster.some(p => p.id === admittedId && !p.isBot && !p.isDisconnected)) {
         applyHostAction(message);
       }
     });
@@ -656,18 +666,13 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         applyHostAction({ type: 'PLAYER_DISCONNECTED', playerId });
         return;
       }
+      if (active.isDisconnected) return;
       disconnectedScores.current.set(playerId, active.score);
       disconnectTimers.current.set(playerId, setTimeout(() => {
         disconnectTimers.current.delete(playerId);
         applyHostAction({ type: 'PLAYER_DISCONNECTED', playerId });
       }, DISCONNECT_GRACE_MS));
     });
-  };
-
-  const rememberPlayer = (name: string, avatarUrl?: string) => {
-    sessionStorage.setItem('imposter_playerName', name);
-    if (avatarUrl) sessionStorage.setItem('imposter_avatarUrl', avatarUrl);
-    else sessionStorage.removeItem('imposter_avatarUrl');
   };
 
   const connectToHost = (code: string, player: Player, onReady?: () => void, onFailure?: (error: Error) => void, retry = 0) => {
@@ -705,8 +710,6 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const conn = peer.connect(PEER_PREFIX + code.toUpperCase(), { reliable: true, metadata: { playerId: player.id } });
       conn.on('open', () => {
         if (settled || peerRef.current !== peer) return;
-        hostConnRef.current = conn;
-        setIsHost(false);
         // Re-registering is what clears the host's disconnected marker and
         // guarantees a fresh snapshot after a reload.
         conn.send({ type: 'JOIN_REQUEST', player });
@@ -715,34 +718,38 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const message = data as { type?: string; state?: GameState; message?: string; playerId?: string };
         if (peerRef.current !== peer) return;
         if (!settled && message?.type === 'JOIN_ACCEPTED' && message.playerId) acceptedId = message.playerId;
-        if (message?.type === 'SYNC_STATE' && message.state?.gameCode === code.toUpperCase() && (
-          settled || [...message.state.players, ...(message.state.waitingPlayers ?? [])].some(p => p.id === acceptedId && !p.isDisconnected)
-        )) {
-          setMyPlayerId(acceptedId);
-          acceptSnapshot(message.state);
+        if (message?.type === 'SYNC_STATE' && message.state?.gameCode === code.toUpperCase()) {
+          const seat = [...message.state.players, ...(message.state.waitingPlayers ?? [])].find(p => p.id === acceptedId);
           if (!settled) {
+            if (!seat || seat.isDisconnected) return;
             settled = true;
             clearTimeout(timeout);
-            setConnectionStatus('connected');
+            hostConnRef.current = conn;
+            setIsHost(false);
+            setMyPlayerId(acceptedId);
+            saveRoomSession({ code: message.state.gameCode, id: acceptedId, name: seat.name, avatarUrl: seat.avatarUrl }, false);
+            acceptSnapshot(message.state);
             onReady?.();
+          } else if (hostConnRef.current === conn) {
+            if (!seat && message.state.syncVersion >= stateRef.current.syncVersion) leaveGame(true, code, acceptedId);
+            else acceptSnapshot(message.state);
           }
         }
-        if (message?.type === 'JOIN_REJECTED') {
-          expectedRoomRef.current = null;
-          stateRef.current = INITIAL_STATE;
-          setState(INITIAL_STATE);
+        if (!settled && message?.type === 'JOIN_REJECTED') {
           fail(new Error(message.message || 'The host could not add you to this room.'));
         }
       });
-      conn.on('close', () => {
+      const handleConnectionLoss = () => {
         if (!settled) {
           fail(new Error('The connection closed before the host confirmed your join. Try again.'));
           return;
         }
         if (hostConnRef.current !== conn || !stateRef.current.gameCode) return;
+        hostConnRef.current = null;
         scheduleRetry(0);
-      });
-      conn.on('error', () => fail(new Error('Connection lost.')));
+      };
+      conn.on('close', handleConnectionLoss);
+      conn.on('error', handleConnectionLoss);
     });
     peer.on('error', (err) => fail(new Error(err.type === 'peer-unavailable' ? "Room doesn't exist." : 'Network error.')));
   };
@@ -756,7 +763,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const peer = new Peer(PEER_PREFIX + code, { debug: 1, config: { iceServers: ICE_SERVERS } });
       peerRef.current = peer;
       expectedRoomRef.current = code;
-      peer.on('open', () => {
+      peer.once('open', () => {
         const creatorPlayer: Player = { id: playerId, name, avatarSeed: Math.random().toString(), avatarUrl, isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false };
         const nextState = { ...INITIAL_STATE, gameCode: code, phase: GamePhase.LOBBY, players: [creatorPlayer] };
         stateRef.current = nextState;
@@ -764,8 +771,13 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsHost(true);
         setMyPlayerId(playerId);
         setConnectionStatus('connected');
-        rememberPlayer(name, avatarUrl);
+        saveRoomSession({ code, id: playerId, name, avatarUrl }, true);
         resolve();
+      });
+      peer.on('disconnected', () => {
+        setTimeout(() => {
+          if (peerRef.current === peer && peer.disconnected && !peer.destroyed) peer.reconnect();
+        }, 1500);
       });
       peer.on('error', (err) => reject(new Error(err.type === 'unavailable-id' ? 'Room code busy.' : 'Network server error.')));
       peer.on('connection', handleHostConnection);
@@ -778,24 +790,49 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       && playerNameKey(sessionStorage.getItem('imposter_playerName') ?? '') === playerNameKey(name);
     const playerId = (sameSeat && sessionStorage.getItem('imposter_playerId')) || Math.random().toString(36).substr(2, 9);
     const player: Player = { id: playerId, name, avatarSeed: Math.random().toString(), avatarUrl, isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false };
-    rememberPlayer(name, avatarUrl);
     connectToHost(code, player, resolve, reject);
   });
 
-  const reconnectGame = (code: string, playerId: string) => {
-    audioService.playMusic();
+  const reconnectGame = (code: string, playerId: string) => new Promise<void>((resolve, reject) => {
+    if (isHost) {
+      reject(new Error('This device is hosting the room.'));
+      return;
+    }
+    const saved = readGuestSession();
+    if (saved?.code !== code || saved.id !== playerId) {
+      reject(new Error('No saved seat for that room. Join with your room code and original name.'));
+      return;
+    }
     const player: Player = {
       id: playerId,
-      name: sessionStorage.getItem('imposter_playerName') || '',
+      name: saved.name,
       avatarSeed: Math.random().toString(),
-      avatarUrl: sessionStorage.getItem('imposter_avatarUrl') || undefined,
+      avatarUrl: saved.avatarUrl,
       isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false
     };
-    connectToHost(code, player);
-  };
+    connectToHost(code, player, resolve, reject);
+  });
 
-  const leaveGame = () => {
+  useEffect(() => {
+    if (isHost || connectionStatus !== 'offline' || !state.gameCode || !myPlayerId) return;
+    let trying = false;
+    const resume = () => {
+      if (trying || document.visibilityState !== 'visible') return;
+      trying = true;
+      void reconnectGame(state.gameCode, myPlayerId).catch(() => {}).finally(() => { trying = false; });
+    };
+
+    window.addEventListener('online', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      window.removeEventListener('online', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [isHost, connectionStatus, state.gameCode, myPlayerId]);
+
+  const leaveGame = (removed = false, roomCode?: string, playerId?: string) => {
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+      const conn = hostConnRef.current;
       hostConnRef.current = null;
       admittedConnections.current.clear();
       disconnectTimers.current.forEach(timer => clearTimeout(timer));
@@ -804,7 +841,13 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       retiredScores.current.clear();
       const peer = peerRef.current;
       peerRef.current = null;
-      peer?.destroy();
+      if (!removed && conn?.open) {
+        // Give the reliable leave message time to reach the host before closing.
+        conn.send({ type: 'LEAVE_ROOM' });
+        setTimeout(() => peer?.destroy(), 500);
+      } else {
+        peer?.destroy();
+      }
       connectionsRef.current = [];
       expectedRoomRef.current = null;
       setIsHost(false);
@@ -812,13 +855,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setConnectionStatus('offline');
       stateRef.current = INITIAL_STATE;
       setState(INITIAL_STATE);
-      sessionStorage.removeItem('imposter_gameCode');
-      sessionStorage.removeItem('imposter_playerId');
-      sessionStorage.removeItem('imposter_playerName');
-      sessionStorage.removeItem('imposter_avatarUrl');
+      if (removed || isHost) clearRoomSession(roomCode, playerId);
   };
 
   const handlePlayerRecovery = (playerId: string, action: 'KICK' | 'AI') => {
+      if (!isHost || playerId === myPlayerId) return;
       audioService.playSfx('danger');
       dispatch({ type: 'RECOVER_PLAYER', playerId, recoveryAction: action });
   };
@@ -839,7 +880,11 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const acknowledgeRoundEnd = (playerId: string) => dispatch({ type: 'ACK_ROUND_END', playerId });
   const resetGame = () => dispatch({ type: 'RESET_GAME' });
 
-  const amIGameHost = !!state.currentHostId && state.currentHostId === myPlayerId;
+  const roundHost = state.players.find(p => p.id === state.currentHostId);
+  const actingHost = roundHost?.isDisconnected
+    ? state.players.find(p => !p.isDisconnected && !p.isBot && !p.isImposter)
+    : roundHost;
+  const amIGameHost = !!actingHost && actingHost.id === myPlayerId;
 
   return (
     <GameContext.Provider value={{

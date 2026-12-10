@@ -10,6 +10,7 @@ import { Share2, UserPlus, Play, Settings2, Check, Copy, Users } from 'lucide-re
 export const LobbyScreen: React.FC = () => {
   const { state, updateConfig, startGame, addBot, isNetworkHost } = useGame();
   const { players, config, gameCode } = state;
+  const connectedCount = players.filter(p => !p.isDisconnected).length;
   const [copied, setCopied] = useState(false);
 
   const handleConfigChange = (updates: Partial<GameConfig>) => {
@@ -65,7 +66,7 @@ export const LobbyScreen: React.FC = () => {
         <div className="flex justify-between items-center mb-6">
              <div className="flex items-center gap-2">
                 <Users size={18} className="text-indigo-400" />
-                <h3 className="text-white font-black uppercase text-sm tracking-widest">Crew ({players.length})</h3>
+                <h3 className="text-white font-black uppercase text-sm tracking-widest">Crew ({connectedCount})</h3>
              </div>
              {isNetworkHost && (
                  <motion.button 
@@ -103,7 +104,7 @@ export const LobbyScreen: React.FC = () => {
                                 className="shadow-2xl"
                             />
                             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest truncate w-full text-center">
-                                {p.name}
+                                {p.name}{p.isDisconnected ? ' (Away)' : ''}
                             </span>
                         </motion.div>
                     ))}
@@ -163,13 +164,13 @@ export const LobbyScreen: React.FC = () => {
         {isNetworkHost ? (
             <Button 
                 fullWidth 
-                disabled={players.length < MIN_PLAYERS} 
+                disabled={connectedCount < MIN_PLAYERS}
                 onClick={startGame} 
                 className="!py-5 shadow-indigo-500/20 shadow-xl"
             >
                 <div className="flex items-center justify-center gap-2">
                     <Play size={20} fill="currentColor" />
-                    {players.length < MIN_PLAYERS ? `NEED ${MIN_PLAYERS - players.length} MORE` : "START"}
+                    {connectedCount < MIN_PLAYERS ? `NEED ${MIN_PLAYERS - connectedCount} MORE` : "START"}
                 </div>
             </Button>
         ) : (

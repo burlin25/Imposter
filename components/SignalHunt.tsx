@@ -1,73 +1,74 @@
-import React, { useState } from 'react';
-import { Gamepad2, Zap } from 'lucide-react';
-import { Button } from './Button';
+import React, { useEffect, useState } from 'react';
 
 const TILES = Array.from({ length: 9 }, (_, index) => index);
+const randomTile = () => Math.floor(Math.random() * TILES.length);
 
 export const SignalHunt: React.FC = () => {
-  const [target, setTarget] = useState<number | null>(null);
-  const [streak, setStreak] = useState(0);
-  const [bestStreak, setBestStreak] = useState(0);
+  const [pattern, setPattern] = useState(() => [randomTile()]);
+  const [phase, setPhase] = useState<'ready' | 'watch' | 'repeat' | 'missed'>('ready');
+  const [frame, setFrame] = useState(0);
+  const [matched, setMatched] = useState(0);
+  const isWatching = phase === 'watch';
+  const isWaitingToStart = phase === 'ready' || phase === 'missed';
+  const litTile = isWaitingToStart ? pattern[0] : isWatching && frame % 2 === 1 ? pattern[(frame - 1) / 2] : null;
 
-  const start = () => {
-    setStreak(0);
-    setTarget(Math.floor(Math.random() * TILES.length));
+  useEffect(() => {
+    if (!isWatching) return;
+    // Alternate a short blank frame and a longer flash, even when a tile repeats.
+    const timer = window.setTimeout(() => {
+      if (frame === pattern.length * 2) setPhase('repeat');
+      else setFrame(frame + 1);
+    }, frame % 2 === 0 ? 230 : 500);
+    return () => window.clearTimeout(timer);
+  }, [isWatching, frame, pattern.length]);
+
+  const playPattern = () => {
+    setFrame(0);
+    setMatched(0);
+    setPhase('watch');
   };
 
   const tapTile = (tile: number) => {
-    if (target === null) return;
-    if (tile !== target) {
-      setStreak(0);
+    if (isWatching) return;
+    if (isWaitingToStart) {
+      if (tile === litTile) playPattern();
       return;
     }
 
-    const nextStreak = streak + 1;
-    setStreak(nextStreak);
-    setBestStreak(Math.max(bestStreak, nextStreak));
-    // Move to one of the other eight tiles after a hit.
-    const offset = 1 + Math.floor(Math.random() * (TILES.length - 1));
-    setTarget((target + offset) % TILES.length);
+    if (tile !== pattern[matched]) {
+      setPattern([randomTile()]);
+      setPhase('missed');
+    } else if (matched + 1 === pattern.length) {
+      setPattern([...pattern, randomTile()]);
+      playPattern();
+    } else {
+      setMatched(matched + 1);
+    }
   };
 
-  if (target === null) {
-    return (
-      <Button type="button" variant="outline" onClick={start} className="mt-6 inline-flex items-center gap-2 !text-sm">
-        <Gamepad2 size={18} aria-hidden="true" />
-        Play Signal Hunt
-      </Button>
-    );
-  }
+  const instruction = {
+    ready: 'Tap the lit square to play.',
+    watch: 'Watch the pattern.',
+    repeat: 'Repeat the pattern in order.',
+    missed: 'Missed it! Tap the lit square to try again.'
+  }[phase];
 
   return (
-    <section aria-label="Signal Hunt" className="mt-6 w-full max-w-xs rounded-3xl border border-indigo-500/25 bg-slate-900/80 p-4 text-center">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="font-black text-white">Signal Hunt</h3>
-        <button
-          type="button"
-          onClick={() => setTarget(null)}
-          className="min-h-11 px-2 text-sm font-semibold text-slate-300 underline underline-offset-4 hover:text-white"
-        >
-          Stop playing
-        </button>
-      </div>
-      <p className="mb-3 text-sm text-slate-300">Tap the lit tile. A miss resets your streak.</p>
+    <section aria-label="Signal Hunt" className="mt-5 w-full max-w-[16rem] text-center">
       <div className="grid grid-cols-3 gap-2">
         {TILES.map(tile => (
           <button
             key={tile}
             type="button"
-            aria-label={tile === target ? `Tile ${tile + 1}, lit` : `Tile ${tile + 1}`}
+            aria-label={tile === litTile ? `Tile ${tile + 1}, lit` : `Tile ${tile + 1}`}
+            aria-disabled={isWatching}
             onClick={() => tapTile(tile)}
-            className={`flex h-14 touch-manipulation items-center justify-center rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${tile === target ? 'border-cyan-200 bg-cyan-300 text-slate-950' : 'border-slate-600 bg-slate-800 hover:bg-slate-700'}`}
-          >
-            {tile === target && <Zap size={23} aria-hidden="true" />}
-          </button>
+            className={`aspect-square touch-manipulation rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${tile === litTile ? 'border-cyan-100 bg-cyan-300 shadow-[0_0_20px_rgba(103,232,249,0.4)]' : 'border-slate-600 bg-slate-800'}`}
+          />
         ))}
       </div>
-      <div className="mt-3 flex justify-between text-sm font-semibold text-slate-200" role="status">
-        <span>Streak: {streak}</span>
-        <span>Best: {bestStreak}</span>
-      </div>
+      <p className="mt-3 text-sm text-slate-300" role="status">{instruction}</p>
+      {!isWaitingToStart && <p className="mt-1 text-xs font-semibold text-slate-400">Round {pattern.length}</p>}
     </section>
   );
 };

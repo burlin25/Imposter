@@ -9,11 +9,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Avatar } from './Avatar';
 
 export const Settings: React.FC = () => {
-  const { state, reconnectGame, leaveGame, myPlayerId, isNetworkHost, handlePlayerRecovery } = useGame();
+  const { state, reconnectGame, leaveGame, myPlayerId, isNetworkHost, handlePlayerRecovery, connectionStatus } = useGame();
   const [isOpen, setIsOpen] = useState(false);
   const [musicMuted, setMusicMuted] = useState(audioService.getMusicMuted());
   const [sfxMuted, setSfxMuted] = useState(audioService.getSfxMuted());
-  const [rejoinCode, setRejoinCode] = useState('');
+  const [rejoinError, setRejoinError] = useState('');
 
   const activeCode = state.gameCode;
   const inGame = state.phase !== GamePhase.HOME;
@@ -30,10 +30,14 @@ export const Settings: React.FC = () => {
     if (!newState) audioService.playSfx('click');
   };
 
-  const handleManualRejoin = () => {
-    if (rejoinCode.length === 5 && myPlayerId) {
-      reconnectGame(rejoinCode.toUpperCase(), myPlayerId);
+  const handleManualRejoin = async () => {
+    if (!activeCode || !myPlayerId || connectionStatus === 'reconnecting') return;
+    setRejoinError('');
+    try {
+      await reconnectGame(activeCode, myPlayerId);
       setIsOpen(false);
+    } catch (error) {
+      setRejoinError(error instanceof Error ? error.message : 'Could not rejoin the room.');
     }
   };
 
@@ -104,7 +108,9 @@ export const Settings: React.FC = () => {
                           <AlertTriangle className="text-red-400" size={24} />
                         </div>
                         <h3 className="text-white font-bold">Leave Session?</h3>
-                        <p className="text-xs text-slate-400">You will lose your current progress in this room.</p>
+                        <p className="text-xs text-slate-400">
+                          {isNetworkHost ? 'Leaving will close the room for everyone.' : 'You can rejoin this room with your saved seat and score.'}
+                        </p>
                       </div>
                       <div className="flex gap-2">
                         <Button variant="secondary" fullWidth onClick={() => setShowLeaveConfirm(false)}>Cancel</Button>
@@ -199,9 +205,12 @@ export const Settings: React.FC = () => {
                                   <div key={p.id} className="flex items-center justify-between bg-white/5 p-2 rounded-lg border border-white/5">
                                     <div className="flex items-center gap-2">
                                       <Avatar seed={p.avatarSeed} url={p.avatarUrl} size="xs" />
-                                      <span className="text-xs font-bold text-white truncate max-w-[100px]">
-                                        {p.name} {p.id === myPlayerId && "(You)"}
-                                      </span>
+                                      <div className="min-w-0">
+                                        <span className="block text-xs font-bold text-white truncate max-w-[100px]">
+                                          {p.name} {p.id === myPlayerId && "(You)"}
+                                        </span>
+                                        {p.isDisconnected && <span className="text-[10px] text-amber-300">Disconnected</span>}
+                                      </div>
                                     </div>
                                     {p.id !== myPlayerId && (
                                       <button 
@@ -239,34 +248,17 @@ export const Settings: React.FC = () => {
                         </>
                       )}
 
-                      {!inGame && (
-                        <>
-                          <div className="h-px bg-white/5" />
-                          <div className="space-y-3">
-                            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Recovery Tools</span>
-                            <div className="flex flex-col gap-2">
-                              <input 
-                                type="text" 
-                                placeholder="ENTER CODE" 
-                                maxLength={5}
-                                value={rejoinCode}
-                                onChange={(e) => setRejoinCode(e.target.value.toUpperCase())}
-                                className="bg-black/40 border border-white/10 p-3 rounded-lg text-white font-mono text-center outline-none focus:border-indigo-500 text-sm"
-                              />
-                              <Button 
-                                variant="outline" 
-                                className="!py-2 text-[10px] font-black uppercase tracking-widest"
-                                disabled={rejoinCode.length !== 5}
-                                onClick={handleManualRejoin}
-                              >
-                                <div className="flex items-center justify-center gap-2">
-                                  <RefreshCw size={14} />
-                                  Reconnect
-                                </div>
-                              </Button>
-                            </div>
-                          </div>
-                        </>
+                      {inGame && !isNetworkHost && (
+                        <div className="space-y-2">
+                          <Button type="button" variant="outline" fullWidth className="!py-2 !text-sm"
+                            disabled={!myPlayerId || connectionStatus === 'reconnecting'} onClick={handleManualRejoin}>
+                            <span className="flex items-center justify-center gap-2">
+                              <RefreshCw size={14} />
+                              {connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Rejoin room'}
+                            </span>
+                          </Button>
+                          {rejoinError && <p role="alert" className="text-xs text-red-300">{rejoinError}</p>}
+                        </div>
                       )}
 
                       <div className="text-[9px] text-center text-slate-600 uppercase tracking-widest font-bold">

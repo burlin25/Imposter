@@ -85,7 +85,7 @@ export interface GameContextType {
   amIGameHost: boolean; 
   createGame: (name: string, avatarUrl?: string) => void;
   joinGame: (code: string, name: string, avatarUrl?: string) => void;
-  reconnectGame: (code: string, playerId: string) => void; 
+  reconnectGame: (code: string, playerId: string) => Promise<void>;
   leaveGame: () => void;
   updateConfig: (config: Partial<GameConfig>) => void;
   startGame: () => void;
