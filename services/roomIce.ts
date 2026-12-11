@@ -12,7 +12,8 @@ export const loadRoomIceServers = async (): Promise<RTCIceServer[]> => {
   try {
     const response = await fetch(endpoint, { signal: AbortSignal.timeout(4000), cache: 'no-store' });
     if (!response.ok) return STUN_SERVERS;
-    const { iceServers } = await response.json() as { iceServers?: RTCIceServer | RTCIceServer[] };
+    const payload = await response.json() as RTCIceServer[] | { iceServers?: RTCIceServer | RTCIceServer[] } | null;
+    const iceServers = Array.isArray(payload) ? payload : payload?.iceServers;
     const entries = Array.isArray(iceServers) ? iceServers : iceServers ? [iceServers] : [];
     const relays = entries.flatMap(entry => {
       if (!entry || typeof entry.username !== 'string' || typeof entry.credential !== 'string') return [];
