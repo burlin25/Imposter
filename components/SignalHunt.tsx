@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 const TILES = Array.from({ length: 9 }, (_, index) => index);
 const randomTile = () => Math.floor(Math.random() * TILES.length);
@@ -8,6 +8,8 @@ export const SignalHunt: React.FC = () => {
   const [phase, setPhase] = useState<'ready' | 'watch' | 'repeat' | 'missed'>('ready');
   const [frame, setFrame] = useState(0);
   const [matched, setMatched] = useState(0);
+  const [pressedTile, setPressedTile] = useState<number | null>(null);
+  const pressTimer = useRef<number | undefined>(undefined);
   const isWatching = phase === 'watch';
   const isWaitingToStart = phase === 'ready' || phase === 'missed';
   const litTile = isWaitingToStart ? pattern[0] : isWatching && frame % 2 === 1 ? pattern[(frame - 1) / 2] : null;
@@ -18,9 +20,11 @@ export const SignalHunt: React.FC = () => {
     const timer = window.setTimeout(() => {
       if (frame === pattern.length * 2) setPhase('repeat');
       else setFrame(frame + 1);
-    }, frame % 2 === 0 ? 230 : 500);
+    }, frame % 2 === 0 ? 170 : 420);
     return () => window.clearTimeout(timer);
   }, [isWatching, frame, pattern.length]);
+
+  useEffect(() => () => window.clearTimeout(pressTimer.current), []);
 
   const playPattern = () => {
     setFrame(0);
@@ -30,6 +34,9 @@ export const SignalHunt: React.FC = () => {
 
   const tapTile = (tile: number) => {
     if (isWatching) return;
+    window.clearTimeout(pressTimer.current);
+    setPressedTile(tile);
+    pressTimer.current = window.setTimeout(() => setPressedTile(null), 140);
     if (isWaitingToStart) {
       if (tile === litTile) playPattern();
       return;
@@ -60,10 +67,10 @@ export const SignalHunt: React.FC = () => {
           <button
             key={tile}
             type="button"
-            aria-label={tile === litTile ? `Tile ${tile + 1}, lit` : `Tile ${tile + 1}`}
+            aria-label={tile === litTile || tile === pressedTile ? `Tile ${tile + 1}, lit` : `Tile ${tile + 1}`}
             aria-disabled={isWatching}
             onClick={() => tapTile(tile)}
-            className={`aspect-square touch-manipulation rounded-xl border transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${tile === litTile ? 'border-cyan-100 bg-cyan-300 shadow-[0_0_20px_rgba(103,232,249,0.4)]' : 'border-slate-600 bg-slate-800'}`}
+            className={`aspect-square touch-manipulation rounded-xl border transition duration-75 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${tile === pressedTile ? 'scale-95' : ''} ${tile === litTile || tile === pressedTile ? 'border-cyan-100 bg-cyan-300 shadow-[0_0_20px_rgba(103,232,249,0.4)]' : 'border-slate-600 bg-slate-800'}`}
           />
         ))}
       </div>

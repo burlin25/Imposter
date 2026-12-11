@@ -5,6 +5,7 @@ import { Button } from '../components/Button';
 import { Avatar } from '../components/Avatar';
 import { Camera } from '../components/Camera';
 import { SignalHunt } from '../components/SignalHunt';
+import { loadRoomPhoto } from '../services/roomPhoto';
 import { generateGameTopic } from '../services/geminiService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Wand2, Camera as CameraIcon, Image as ImageIcon, Sparkles, UserX, Target, Layers, Play, Loader2 } from 'lucide-react';
@@ -21,6 +22,7 @@ export const TopicSelectionScreen: React.FC = () => {
   const [inputTopic, setInputTopic] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
   const [topicImage, setTopicImage] = useState<string | undefined>(undefined);
+  const [photoError, setPhotoError] = useState('');
   const [isLoadingAI, setIsLoadingAI] = useState(false);
   const [showCamera, setShowCamera] = useState(false);
   const [selectedImposters, setSelectedImposters] = useState<string[]>([]);
@@ -44,12 +46,14 @@ export const TopicSelectionScreen: React.FC = () => {
     }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => setTopicImage(reader.result as string);
-      reader.readAsDataURL(file);
+    if (!file) return;
+    try {
+      setTopicImage(await loadRoomPhoto(file, 480));
+      setPhotoError('');
+    } catch {
+      setPhotoError('Could not open that photo. You can continue without it.');
     }
   };
 
@@ -82,7 +86,7 @@ export const TopicSelectionScreen: React.FC = () => {
        <AnimatePresence>
         {showCamera && (
                 <Camera 
-                    onCapture={(img) => { setTopicImage(img); setShowCamera(false); }}
+                    onCapture={(img) => { setTopicImage(img); setPhotoError(''); setShowCamera(false); }}
                     onCancel={() => setShowCamera(false)}
                 />
         )}
@@ -145,6 +149,7 @@ export const TopicSelectionScreen: React.FC = () => {
                     </div>
 
                     <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={handleImageUpload} />
+                    {photoError && <p role="alert" className="text-xs text-red-300">{photoError}</p>}
                 </div>
 
                 <div className="h-px bg-white/5" />

@@ -2,6 +2,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useGame } from '../context/GameContext';
 import { readGuestSession, type RoomSession } from '../services/roomSession';
+import { loadRoomPhoto } from '../services/roomPhoto';
 import { Button } from '../components/Button';
 import { Camera } from '../components/Camera';
 import { audioService } from '../services/audioService';
@@ -127,7 +128,7 @@ export const HomeScreen: React.FC = () => {
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!joinCode || !playerName) return;
+    if (isConnecting || joinCode.length !== 5 || !playerName.trim()) return;
     setIsConnecting(true);
     setErrorMsg('');
     try {
@@ -140,7 +141,7 @@ export const HomeScreen: React.FC = () => {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!playerName) return;
+    if (isConnecting || !playerName.trim()) return;
     setIsConnecting(true);
     setErrorMsg('');
     try {
@@ -164,12 +165,14 @@ export const HomeScreen: React.FC = () => {
     }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => setAvatarUrl(reader.result as string);
-      reader.readAsDataURL(file);
+    if (!file) return;
+    try {
+      setAvatarUrl(await loadRoomPhoto(file, 200));
+      setErrorMsg('');
+    } catch {
+      setErrorMsg('Could not open that photo. You can join without it.');
     }
   };
 
@@ -188,7 +191,7 @@ export const HomeScreen: React.FC = () => {
                 className="fixed inset-0 z-[150] bg-slate-900/80 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center"
             >
                 <div className="w-16 h-16 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin mb-6 shadow-[0_0_20px_rgba(99,102,241,0.5)]"></div>
-                <h2 className="text-xl font-black text-white uppercase tracking-widest">Establishing Signal</h2>
+                <h2 className="text-xl font-black text-white uppercase tracking-widest">Joining</h2>
                 <p className="text-slate-400 text-sm mt-2 max-w-xs">Syncing with the room. This may take a moment...</p>
             </motion.div>
         )}
@@ -313,10 +316,9 @@ export const HomeScreen: React.FC = () => {
                     <input 
                         type="text" 
                         placeholder="GAME CODE" 
-                        maxLength={5} 
                         className="w-full bg-black/30 border border-white/10 p-4 rounded-xl text-center text-xl font-mono uppercase text-white outline-none focus:border-indigo-500 transition-colors" 
                         value={joinCode} 
-                        onChange={e => setJoinCode(e.target.value.toUpperCase())} 
+                        onChange={e => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5))}
                     />
                 )}
                 <input 
@@ -334,7 +336,7 @@ export const HomeScreen: React.FC = () => {
                             Back
                         </div>
                     </Button>
-                    <Button type="submit" className="flex-1 shadow-indigo-500/20 shadow-lg" disabled={!playerName || (view === 'JOIN' && !joinCode)}>
+                    <Button type="submit" className="flex-1 shadow-indigo-500/20 shadow-lg" disabled={isConnecting || !playerName.trim() || (view === 'JOIN' && joinCode.length !== 5)}>
                         Enter
                     </Button>
                 </div>

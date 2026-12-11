@@ -4,6 +4,8 @@ import { GamePhase, GameState, Player, GameConfig, GameContextType } from '../ty
 import Peer, { DataConnection } from 'peerjs';
 import { audioService } from '../services/audioService';
 import { clearRoomSession, readGuestSession, saveRoomSession } from '../services/roomSession';
+import { loadRoomIceServers } from '../services/roomIce';
+import { startRoomHeartbeat } from '../services/roomHeartbeat';
 import { generateClue, generateHostTopic, generateImposterGuess } from '../services/geminiService';
 
 type GameAction = 
@@ -52,7 +54,7 @@ const INITIAL_STATE: GameState = {
 
 const PEER_PREFIX = 'imposter-deduction-v3-stable-';
 const DISCONNECT_GRACE_MS = 45_000;
-const RECONNECT_DELAYS_MS = [1200, 3000, 6000];
+const RECONNECT_DELAYS_MS = [1200, 3000, 6000, 12000, 20000];
 const playerNameKey = (name: string) => name.trim().toLowerCase();
 const finishVotingIfReady = (state: GameState): GameState => {
   const voters = state.players.filter(p => (!p.isHost || state.config.incognitoHost) && !p.isDisconnected);
@@ -62,10 +64,6 @@ const finishVotingIfReady = (state: GameState): GameState => {
   const players = state.players.map(p => ({ ...p, voteCount: votes.filter(id => id === p.id).length }));
   return { ...state, players, phase: GamePhase.REVEAL };
 };
-const ICE_SERVERS = [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-  { urls: 'stun:global.stun.twilio.com:3478' }
-];
 
 export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setState] = useState<GameState>(INITIAL_STATE);
@@ -82,14 +80,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // room current instead of closing over the state from the initial render.
   const stateRef = useRef<GameState>(INITIAL_STATE);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const connectionGeneration = useRef(0);
+  const stopGuestMonitoring = useRef<(() => void) | null>(null);
   const admittedConnections = useRef(new Map<DataConnection, string>());
   const disconnectTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const disconnectedScores = useRef(new Map<string, number>());
   const retiredScores = useRef(new Map<string, number>());
-
-  useEffect(() => {
-    stateRef.current = state;
-  }, [state]);
 
   // BOT AUTO-INTELLIGENCE Logic
   useEffect(() => {
@@ -225,7 +221,12 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     connectionsRef.current = connectionsRef.current.filter(conn => conn.open);
     connectionsRef.current.forEach(conn => {
       if (conn.open) {
-        conn.send({ type: 'SYNC_STATE', state: newState });
+        try {
+          conn.send({ type: 'SYNC_STATE', state: newState });
+        } catch {
+          // A broken link must not prevent the other players from advancing.
+          conn.close();
+        }
       }
     });
   };
@@ -236,10 +237,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const normalized = { ...incoming, syncVersion: incoming.syncVersion ?? 0 };
     const isExpectedRoom = !expectedRoomRef.current || normalized.gameCode === expectedRoomRef.current;
     const isNewRoom = normalized.gameCode !== stateRef.current.gameCode;
-    if (normalized.gameCode && isExpectedRoom && (isNewRoom || normalized.syncVersion >= stateRef.current.syncVersion)) {
+    if (normalized.gameCode && isExpectedRoom && (isNewRoom || normalized.syncVersion > stateRef.current.syncVersion)) {
       stateRef.current = normalized;
       setState(normalized);
-      setConnectionStatus('connected');
     }
   };
 
@@ -591,7 +591,8 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const handleHostConnection = (conn: DataConnection) => {
     conn.on('data', (data: unknown) => {
-      const message = data as GameAction | { type: 'LEAVE_ROOM' } | null;
+      if (!stateRef.current.gameCode) return;
+      const message = data as GameAction | { type: 'LEAVE_ROOM' } | { type: 'ROOM_CHECK'; syncVersion: number } | null;
       const roster = stateRef.current.players;
       if (message?.type === 'JOIN_REQUEST') {
         if (admittedConnections.current.has(conn)) return;
@@ -638,11 +639,18 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
             other.close();
           }
         }
-        conn.send({ type: 'JOIN_ACCEPTED', playerId: player.id });
+        conn.send({ type: 'JOIN_ACCEPTED', playerId: player.id, roomCheck: true });
         applyHostAction({ type: 'JOIN_REQUEST', player });
         return;
       }
       const admittedId = admittedConnections.current.get(conn);
+      if (message?.type === 'ROOM_CHECK') {
+        if (!admittedId) return;
+        const latest = stateRef.current;
+        if (message.syncVersion !== latest.syncVersion) conn.send({ type: 'SYNC_STATE', state: latest });
+        else conn.send({ type: 'ROOM_ALIVE' });
+        return;
+      }
       if (message?.type === 'LEAVE_ROOM' && admittedId) {
         const departing = roster.find(p => p.id === admittedId);
         if (departing && !departing.isDisconnected) disconnectedScores.current.set(admittedId, departing.score);
@@ -675,95 +683,195 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
-  const connectToHost = (code: string, player: Player, onReady?: () => void, onFailure?: (error: Error) => void, retry = 0) => {
-    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+  const stopGuestConnection = () => {
+    clearTimeout(reconnectTimerRef.current ?? undefined);
+    stopGuestMonitoring.current?.();
+    stopGuestMonitoring.current = null;
     hostConnRef.current = null;
-    if (peerRef.current) peerRef.current.destroy();
-    expectedRoomRef.current = code.toUpperCase();
+  };
+
+  const connectToHost = async (
+    roomCode: string,
+    player: Player,
+    onReady?: () => void,
+    onFailure?: (error: Error) => void,
+    retryAttempt?: number
+  ) => {
+    const generation = ++connectionGeneration.current;
+    stopGuestConnection();
+    const previousPeer = peerRef.current;
+    peerRef.current = null;
+    previousPeer?.destroy();
+    const code = roomCode.trim().toUpperCase();
+    expectedRoomRef.current = code;
     setConnectionStatus('reconnecting');
-    const peer = new Peer({ debug: 1, config: { iceServers: ICE_SERVERS } });
-    peerRef.current = peer;
-    let settled = false;
+
+    let peer: Peer | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let heartbeat: ReturnType<typeof startRoomHeartbeat> | undefined;
+    let removeIceListener: (() => void) | undefined;
+    let stopped = false;
+    let confirmed = false;
+    let roomCheck = false;
     let acceptedId = player.id;
+    const isCurrent = () => !stopped && generation === connectionGeneration.current;
+
+    stopGuestMonitoring.current = () => {
+      stopped = true;
+      clearTimeout(timeout);
+      heartbeat?.stop();
+      removeIceListener?.();
+      if (!confirmed) onFailure?.(new Error('The connection attempt was cancelled.'));
+    };
+
     const scheduleRetry = (attempt: number) => {
-      if (attempt >= RECONNECT_DELAYS_MS.length) {
+      if (generation !== connectionGeneration.current) return;
+      setConnectionStatus('reconnecting');
+      const delay = RECONNECT_DELAYS_MS[Math.min(attempt, RECONNECT_DELAYS_MS.length - 1)];
+      reconnectTimerRef.current = setTimeout(() => {
+        if (generation === connectionGeneration.current) {
+          void connectToHost(code, { ...player, id: acceptedId }, undefined, undefined, attempt);
+        }
+      }, delay);
+    };
+
+    const fail = (error: Error, rejected = false) => {
+      if (!isCurrent() || confirmed) return;
+      stopped = true;
+      clearTimeout(timeout);
+      removeIceListener?.();
+      stopGuestMonitoring.current = null;
+      peerRef.current = null;
+      peer?.destroy();
+      if (retryAttempt !== undefined && !rejected) scheduleRetry(retryAttempt + 1);
+      else {
         setConnectionStatus('offline');
+        onFailure?.(error);
+        if (!rejected && stateRef.current.gameCode === code) scheduleRetry(0);
+      }
+    };
+
+    try {
+      const iceServers = await loadRoomIceServers();
+      if (!isCurrent()) return;
+      peer = new Peer({ debug: 1, config: { iceServers } });
+      peerRef.current = peer;
+    } catch {
+      fail(new Error('This browser could not start a room connection.'));
+      return;
+    }
+
+    const handleConnectionLoss = () => {
+      if (!isCurrent()) return;
+      if (!confirmed) {
+        fail(new Error('The connection to the host closed. Try joining again.'));
         return;
       }
-      setConnectionStatus('reconnecting');
-      reconnectTimerRef.current = setTimeout(() => {
-        connectToHost(code, { ...player, id: acceptedId }, undefined, () => scheduleRetry(attempt + 1), attempt + 1);
-      }, RECONNECT_DELAYS_MS[attempt]);
-    };
-    const fail = (error: Error) => {
-      if (settled || peerRef.current !== peer) return;
-      settled = true;
-      clearTimeout(timeout);
-      hostConnRef.current = null;
+      stopGuestConnection();
+      const disconnectedPeer = peerRef.current;
       peerRef.current = null;
-      peer.destroy();
-      setConnectionStatus('offline');
-      onFailure?.(error);
+      disconnectedPeer?.destroy();
+      scheduleRetry(0);
     };
-    const timeout = setTimeout(() => fail(new Error('Could not connect to the host. Ask them to keep the lobby open, then try joining again.')), retry ? 10_000 : 20_000);
-    peer.on('open', () => {
-      const conn = peer.connect(PEER_PREFIX + code.toUpperCase(), { reliable: true, metadata: { playerId: player.id } });
+
+    timeout = setTimeout(() => fail(new Error('Could not reach the host. Check the room code and ask the host to keep their game open.')), 28_000);
+    peer.once('open', () => {
+      if (!isCurrent()) return;
+      const conn = peer?.connect(PEER_PREFIX + code, { reliable: true, metadata: { playerId: player.id } });
+      if (!conn) {
+        fail(new Error('Could not start the connection to the host.'));
+        return;
+      }
       conn.on('open', () => {
-        if (settled || peerRef.current !== peer) return;
-        // Re-registering is what clears the host's disconnected marker and
-        // guarantees a fresh snapshot after a reload.
+        if (!isCurrent()) return;
         conn.send({ type: 'JOIN_REQUEST', player });
       });
+      const ice = conn.peerConnection;
+      const checkIce = () => {
+        if (ice?.iceConnectionState === 'failed' || ice?.iceConnectionState === 'closed') handleConnectionLoss();
+      };
+      ice?.addEventListener('iceconnectionstatechange', checkIce);
+      removeIceListener = () => ice?.removeEventListener('iceconnectionstatechange', checkIce);
+
       conn.on('data', (data: unknown) => {
-        const message = data as { type?: string; state?: GameState; message?: string; playerId?: string };
-        if (peerRef.current !== peer) return;
-        if (!settled && message?.type === 'JOIN_ACCEPTED' && message.playerId) acceptedId = message.playerId;
-        if (message?.type === 'SYNC_STATE' && message.state?.gameCode === code.toUpperCase()) {
-          const seat = [...message.state.players, ...(message.state.waitingPlayers ?? [])].find(p => p.id === acceptedId);
-          if (!settled) {
+        if (!isCurrent()) return;
+        const message = data as { type?: string; state?: GameState; message?: string; playerId?: string; roomCheck?: boolean };
+        if (!confirmed && message?.type === 'JOIN_ACCEPTED' && message.playerId) {
+          acceptedId = message.playerId;
+          roomCheck = !!message.roomCheck;
+        }
+        if (message?.type === 'ROOM_ALIVE') heartbeat?.acknowledge();
+        if (message?.type === 'SYNC_STATE' && message.state?.gameCode === code) {
+          const snapshot = message.state;
+          const seat = [...snapshot.players, ...(snapshot.waitingPlayers ?? [])].find(p => p.id === acceptedId);
+          if (!confirmed) {
             if (!seat || seat.isDisconnected) return;
-            settled = true;
+            confirmed = true;
             clearTimeout(timeout);
             hostConnRef.current = conn;
             setIsHost(false);
             setMyPlayerId(acceptedId);
-            saveRoomSession({ code: message.state.gameCode, id: acceptedId, name: seat.name, avatarUrl: seat.avatarUrl }, false);
-            acceptSnapshot(message.state);
+            saveRoomSession({ code, id: acceptedId, name: seat.name, avatarUrl: seat.avatarUrl }, false);
+            acceptSnapshot(snapshot);
+            setConnectionStatus('connected');
+            if (roomCheck) {
+              heartbeat = startRoomHeartbeat(() => {
+                if (!conn.open) handleConnectionLoss();
+                else conn.send({ type: 'ROOM_CHECK', syncVersion: stateRef.current.syncVersion });
+              }, handleConnectionLoss);
+            }
             onReady?.();
-          } else if (hostConnRef.current === conn) {
-            if (!seat && message.state.syncVersion >= stateRef.current.syncVersion) leaveGame(true, code, acceptedId);
-            else acceptSnapshot(message.state);
+          } else {
+            heartbeat?.acknowledge();
+            if (!seat && snapshot.syncVersion >= stateRef.current.syncVersion) leaveGame(true, code, acceptedId);
+            else acceptSnapshot(snapshot);
           }
         }
-        if (!settled && message?.type === 'JOIN_REJECTED') {
-          fail(new Error(message.message || 'The host could not add you to this room.'));
+        if (message?.type === 'ROOM_CLOSED') {
+          if (confirmed) leaveGame(true, code, acceptedId);
+          else fail(new Error('The host closed the room.'), true);
+        }
+        if (!confirmed && message?.type === 'JOIN_REJECTED') {
+          fail(new Error(message.message || 'The host could not add you to this room.'), true);
         }
       });
-      const handleConnectionLoss = () => {
-        if (!settled) {
-          fail(new Error('The connection closed before the host confirmed your join. Try again.'));
-          return;
-        }
-        if (hostConnRef.current !== conn || !stateRef.current.gameCode) return;
-        hostConnRef.current = null;
-        scheduleRetry(0);
-      };
       conn.on('close', handleConnectionLoss);
       conn.on('error', handleConnectionLoss);
     });
-    peer.on('error', (err) => fail(new Error(err.type === 'peer-unavailable' ? "Room doesn't exist." : 'Network error.')));
+    peer.on('error', (err) => {
+      if (!confirmed) fail(new Error(err.type === 'peer-unavailable' ? 'Room not found. Check the code and make sure the host is still in the game.' : 'Could not reach the connection service. Try again.'));
+    });
   };
 
-  const createGame = (name: string, avatarUrl?: string) => {
+  const createGame = async (name: string, avatarUrl?: string) => {
     audioService.playMusic();
+    const generation = ++connectionGeneration.current;
+    stopGuestConnection();
+    const previousPeer = peerRef.current;
+    peerRef.current = null;
+    previousPeer?.destroy();
+    const iceServers = await loadRoomIceServers();
+    if (generation !== connectionGeneration.current) throw new Error('Room creation was cancelled.');
+
     return new Promise<void>((resolve, reject) => {
-      if (peerRef.current) peerRef.current.destroy();
       const code = Math.random().toString(36).substring(2, 7).toUpperCase();
       const playerId = Math.random().toString(36).substr(2, 9);
-      const peer = new Peer(PEER_PREFIX + code, { debug: 1, config: { iceServers: ICE_SERVERS } });
+      const peer = new Peer(PEER_PREFIX + code, { debug: 1, config: { iceServers } });
+      let opened = false;
       peerRef.current = peer;
       expectedRoomRef.current = code;
+      const fail = (message: string) => {
+        if (opened || peerRef.current !== peer) return;
+        clearTimeout(timeout);
+        peerRef.current = null;
+        peer.destroy();
+        reject(new Error(message));
+      };
+      const timeout = setTimeout(() => fail('Could not open a room. Check your connection and try again.'), 28_000);
       peer.once('open', () => {
+        if (peerRef.current !== peer) return;
+        opened = true;
+        clearTimeout(timeout);
         const creatorPlayer: Player = { id: playerId, name, avatarSeed: Math.random().toString(), avatarUrl, isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false };
         const nextState = { ...INITIAL_STATE, gameCode: code, phase: GamePhase.LOBBY, players: [creatorPlayer] };
         stateRef.current = nextState;
@@ -779,18 +887,26 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (peerRef.current === peer && peer.disconnected && !peer.destroyed) peer.reconnect();
         }, 1500);
       });
-      peer.on('error', (err) => reject(new Error(err.type === 'unavailable-id' ? 'Room code busy.' : 'Network server error.')));
-      peer.on('connection', handleHostConnection);
+      peer.on('error', (err) => fail(err.type === 'unavailable-id' ? 'Room code busy. Try again.' : 'Could not reach the connection service.'));
+      peer.on('connection', conn => {
+        if (peerRef.current === peer && opened) handleHostConnection(conn);
+        else conn.close();
+      });
     });
   };
 
   const joinGame = (code: string, name: string, avatarUrl?: string) => new Promise<void>((resolve, reject) => {
     audioService.playMusic();
-    const sameSeat = sessionStorage.getItem('imposter_gameCode') === code.toUpperCase()
-      && playerNameKey(sessionStorage.getItem('imposter_playerName') ?? '') === playerNameKey(name);
-    const playerId = (sameSeat && sessionStorage.getItem('imposter_playerId')) || Math.random().toString(36).substr(2, 9);
-    const player: Player = { id: playerId, name, avatarSeed: Math.random().toString(), avatarUrl, isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false };
-    connectToHost(code, player, resolve, reject);
+    const normalizedCode = code.trim().toUpperCase();
+    if (!/^[A-Z0-9]{5}$/.test(normalizedCode)) {
+      reject(new Error('Enter the five-character room code.'));
+      return;
+    }
+    const saved = readGuestSession();
+    const sameSeat = saved?.code === normalizedCode && playerNameKey(saved.name) === playerNameKey(name);
+    const playerId = sameSeat ? saved.id : Math.random().toString(36).substr(2, 9);
+    const player: Player = { id: playerId, name: name.trim(), avatarSeed: Math.random().toString(), avatarUrl, isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false };
+    void connectToHost(normalizedCode, player, resolve, reject);
   });
 
   const reconnectGame = (code: string, playerId: string) => new Promise<void>((resolve, reject) => {
@@ -799,25 +915,35 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
     const saved = readGuestSession();
-    if (saved?.code !== code || saved.id !== playerId) {
+    const currentSeat = stateRef.current.gameCode === code && myPlayerId === playerId
+      ? [...stateRef.current.players, ...(stateRef.current.waitingPlayers ?? [])].find(p => p.id === playerId)
+      : undefined;
+    const profile = currentSeat ?? (saved?.code === code && saved.id === playerId ? saved : undefined);
+    if (!profile) {
       reject(new Error('No saved seat for that room. Join with your room code and original name.'));
       return;
     }
     const player: Player = {
       id: playerId,
-      name: saved.name,
+      name: profile.name,
       avatarSeed: Math.random().toString(),
-      avatarUrl: saved.avatarUrl,
+      avatarUrl: profile.avatarUrl,
       isHost: false, isImposter: false, isBot: false, score: 0, voteCount: 0, isReady: false
     };
-    connectToHost(code, player, resolve, reject);
+    void connectToHost(code, player, resolve, reject);
   });
 
   useEffect(() => {
-    if (isHost || connectionStatus !== 'offline' || !state.gameCode || !myPlayerId) return;
+    if (!state.gameCode || !myPlayerId) return;
     let trying = false;
     const resume = () => {
       if (trying || document.visibilityState !== 'visible') return;
+      if (isHost) {
+        const peer = peerRef.current;
+        if (peer?.disconnected && !peer.destroyed) peer.reconnect();
+        return;
+      }
+      if (connectionStatus !== 'offline') return;
       trying = true;
       void reconnectGame(state.gameCode, myPlayerId).catch(() => {}).finally(() => { trying = false; });
     };
@@ -831,9 +957,10 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [isHost, connectionStatus, state.gameCode, myPlayerId]);
 
   const leaveGame = (removed = false, roomCode?: string, playerId?: string) => {
-      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       const conn = hostConnRef.current;
-      hostConnRef.current = null;
+      const guests = connectionsRef.current.filter(guest => guest.open);
+      ++connectionGeneration.current;
+      stopGuestConnection();
       admittedConnections.current.clear();
       disconnectTimers.current.forEach(timer => clearTimeout(timer));
       disconnectTimers.current.clear();
@@ -844,6 +971,9 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!removed && conn?.open) {
         // Give the reliable leave message time to reach the host before closing.
         conn.send({ type: 'LEAVE_ROOM' });
+        setTimeout(() => peer?.destroy(), 500);
+      } else if (isHost && guests.length) {
+        guests.forEach(guest => guest.send({ type: 'ROOM_CLOSED' }));
         setTimeout(() => peer?.destroy(), 500);
       } else {
         peer?.destroy();

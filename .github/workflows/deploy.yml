@@ -35,6 +35,8 @@ jobs:
         run: npm ci
 
       - name: Build the app
+        env:
+          VITE_IMPOSTER_TURN_URL: ${{ vars.IMPOSTER_TURN_URL }}
         run: npm run build
 
       - name: Configure Pages

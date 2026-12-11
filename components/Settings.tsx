@@ -9,11 +9,12 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Avatar } from './Avatar';
 
 export const Settings: React.FC = () => {
-  const { state, reconnectGame, leaveGame, myPlayerId, isNetworkHost, handlePlayerRecovery, connectionStatus } = useGame();
+  const { state, reconnectGame, leaveGame, myPlayerId, isNetworkHost, handlePlayerRecovery } = useGame();
   const [isOpen, setIsOpen] = useState(false);
   const [musicMuted, setMusicMuted] = useState(audioService.getMusicMuted());
   const [sfxMuted, setSfxMuted] = useState(audioService.getSfxMuted());
   const [rejoinError, setRejoinError] = useState('');
+  const [isManualRejoin, setIsManualRejoin] = useState(false);
 
   const activeCode = state.gameCode;
   const inGame = state.phase !== GamePhase.HOME;
@@ -31,13 +32,16 @@ export const Settings: React.FC = () => {
   };
 
   const handleManualRejoin = async () => {
-    if (!activeCode || !myPlayerId || connectionStatus === 'reconnecting') return;
+    if (!activeCode || !myPlayerId || isManualRejoin) return;
     setRejoinError('');
+    setIsManualRejoin(true);
     try {
       await reconnectGame(activeCode, myPlayerId);
       setIsOpen(false);
     } catch (error) {
       setRejoinError(error instanceof Error ? error.message : 'Could not rejoin the room.');
+    } finally {
+      setIsManualRejoin(false);
     }
   };
 
@@ -251,10 +255,10 @@ export const Settings: React.FC = () => {
                       {inGame && !isNetworkHost && (
                         <div className="space-y-2">
                           <Button type="button" variant="outline" fullWidth className="!py-2 !text-sm"
-                            disabled={!myPlayerId || connectionStatus === 'reconnecting'} onClick={handleManualRejoin}>
+                            disabled={!myPlayerId || isManualRejoin} onClick={handleManualRejoin}>
                             <span className="flex items-center justify-center gap-2">
                               <RefreshCw size={14} />
-                              {connectionStatus === 'reconnecting' ? 'Reconnecting…' : 'Rejoin room'}
+                              {isManualRejoin ? 'Rejoining…' : 'Rejoin room'}
                             </span>
                           </Button>
                           {rejoinError && <p role="alert" className="text-xs text-red-300">{rejoinError}</p>}
