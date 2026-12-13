@@ -17,9 +17,13 @@ export default {
       'Cache-Control': 'no-store',
       Vary: 'Origin'
     };
-    const unavailable = () => Response.json({ error: 'Relay unavailable' }, { status: 503, headers });
+    const unavailable = (reason, upstreamStatus) => {
+      console.warn('TURN credential request unavailable', { reason, upstreamStatus });
+      return Response.json({ error: 'Relay unavailable' }, { status: 503, headers });
+    };
     const clientIp = request.headers.get('CF-Connecting-IP');
-    if (!env.TURNIX_API_TOKEN || !env.ISSUANCE_LIMIT || !clientIp) return unavailable();
+    if (!env.TURNIX_API_TOKEN) return unavailable('missing token');
+    if (!env.ISSUANCE_LIMIT || !clientIp) return unavailable('missing rate limiter or client address');
 
     try {
       const { success } = await env.ISSUANCE_LIMIT.limit({ key: clientIp });
@@ -40,10 +44,10 @@ export default {
         redirect: 'error',
         signal: AbortSignal.timeout(3000)
       });
-      if (!upstream.ok) return unavailable();
+      if (!upstream.ok) return unavailable('Turnix API refused the request', upstream.status);
 
       const payload = await upstream.json();
-      if (!Array.isArray(payload?.iceServers)) return unavailable();
+      if (!Array.isArray(payload?.iceServers)) return unavailable('invalid Turnix response');
       const iceServers = payload.iceServers.flatMap(server => {
         if (
           typeof server?.username !== 'string' || !server.username ||
@@ -54,11 +58,11 @@ export default {
         if (!urls.some(url => TLS_443_URL.test(url))) return [];
         return [{ urls, username: server.username, credential: server.credential }];
       });
-      if (!iceServers.length) return unavailable();
+      if (!iceServers.length) return unavailable('Turnix response had no TLS/443 relay');
 
       return Response.json({ iceServers }, { headers });
-    } catch {
-      return unavailable();
+    } catch (error) {
+      return unavailable(error?.name === 'TimeoutError' ? 'Turnix request timed out' : 'request failed');
     }
   }
 };
