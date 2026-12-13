@@ -25,6 +25,7 @@ export default {
     if (!env.TURNIX_API_TOKEN) return unavailable('missing token');
     if (!env.ISSUANCE_LIMIT || !clientIp) return unavailable('missing rate limiter or client address');
 
+    let stage = 'rate limit';
     try {
       const { success } = await env.ISSUANCE_LIMIT.limit({ key: clientIp });
       if (!success) {
@@ -34,6 +35,7 @@ export default {
         });
       }
 
+      stage = 'upstream fetch';
       const upstream = await fetch(TURNIX_ENDPOINT, {
         method: 'POST',
         headers: {
@@ -41,11 +43,13 @@ export default {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({ ttl: CREDENTIAL_LIFETIME_SECONDS }),
-        redirect: 'error',
+        // Read and reject redirect responses without forwarding the token.
+        redirect: 'manual',
         signal: AbortSignal.timeout(3000)
       });
       if (!upstream.ok) return unavailable('Turnix API refused the request', upstream.status);
 
+      stage = 'upstream response';
       const payload = await upstream.json();
       if (!Array.isArray(payload?.iceServers)) return unavailable('invalid Turnix response');
       const iceServers = payload.iceServers.flatMap(server => {
@@ -62,7 +66,7 @@ export default {
 
       return Response.json({ iceServers }, { headers });
     } catch (error) {
-      return unavailable(error?.name === 'TimeoutError' ? 'Turnix request timed out' : 'request failed');
+      return unavailable(`${stage}: ${error?.name ?? 'UnknownError'}`);
     }
   }
 };
