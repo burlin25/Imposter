@@ -1,0 +1,17 @@
+{
+  "name": "imposter-turn-credentials",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-04-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "APP_ORIGIN": "https://burlin25.github.io"
+  },
+  "ratelimits": [
+    {
+      "name": "ISSUANCE_LIMIT",
+      "namespace_id": "554219",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ]
+}

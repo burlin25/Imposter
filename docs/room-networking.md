@@ -2,14 +2,16 @@
 
 GitHub Pages serves the game. The device that creates the room maintains the current round, and players connect using WebRTC. A guest can recover a dropped connection while the hosting tab is still running. Room updates have version numbers so a returning player can catch up without going back to an earlier screen.
 
-## Enable Metered Open Relay
+## Turnix on Cloudflare Workers Free
 
-1. Open the [Metered Open Relay signup](https://dashboard.metered.ca/signup?tool=turnserver). Confirm the account is on the free Open Relay plan.
-2. In **TURN Server & SFU → Credentials**, create a credential for Imposter. On its row, choose **Get credential → Show API Key** and copy the credential-scoped URL using your Metered domain. It has the form `https://<appname>.metered.live/api/v1/turn/credentials?apiKey=<credential-api-key>`.
-3. On GitHub, open the Imposter repository's **Settings → Secrets and variables → Actions → Variables**. Set `IMPOSTER_TURN_URL` to that URL, then run the **Deploy to GitHub Pages** workflow on `main`.
-4. Refresh both devices, create a fresh room, and test with the guest on cellular or MSUNet Guest. For an isolated relay check, use the [Metered TURN test](https://www.metered.ca/turn-server-testing) with the credential's TURN over TLS endpoint on port 443.
+Turnix's free plan includes 10 GB of relay traffic per month. The [credential endpoint returns HTTP 429 at the quota](https://turnix.io/docs/concepts/usage-limits). Use the Workers Free plan for the credential endpoint.
 
-The URL is public build configuration. Use only the key for this TURN credential, which Metered documents for use in the browser. Keep the Metered account **Secret Key** out of GitHub Pages and the game bundle.
+1. In Turnix, create an API token for the Imposter project.
+2. Deploy the worker with `npx wrangler deploy --config relay/wrangler.jsonc`. Add the Turnix token as a Worker secret with `npx wrangler secret put TURNIX_API_TOKEN --config relay/wrangler.jsonc`.
+3. Set the GitHub Actions repository variable `IMPOSTER_TURN_URL` to the Worker's HTTPS address ending in `/ice`. Run **Deploy to GitHub Pages** on `main`.
+4. Refresh both devices, create a fresh room, and test with the guest on cellular or MSUNet Guest.
+
+The worker limits credential requests per IP, checks the game's browser origin, and issues TURN credentials that expire after four hours. Keep the Turnix API token in the Worker secret. The Worker URL can appear in the public build.
 
 ## Use another provider
 
