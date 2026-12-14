@@ -13,6 +13,8 @@ Turnix's free plan includes 10 GB of relay traffic per month. The [credential en
 
 The worker limits credential requests per IP, checks the game's browser origin, and issues TURN credentials that expire after four hours. Keep the Turnix API token in the Worker secret. The Worker URL can appear in the public build.
 
+The worker prefers Turnix's EU Central region after a relay-only browser test passed there. Turnix can choose another free region if EU Central is unavailable.
+
 ## Use another provider
 
 For networks that block direct connections, set up a TURN service and a server endpoint that issues temporary credentials. The endpoint must use HTTPS in production, allow requests from the game's origin, and return JSON containing an `iceServers` array of standard WebRTC ICE server configurations. Include TURN over TLS on port 443 if your provider supports it. Keep the provider's long-lived secret on the server and rate-limit credential issuance. Set the credential lifetime to cover a full game.

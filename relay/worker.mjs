@@ -42,7 +42,10 @@ export default {
           Authorization: `Bearer ${env.TURNIX_API_TOKEN}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ ttl: CREDENTIAL_LIFETIME_SECONDS }),
+        body: JSON.stringify({
+          ttl: CREDENTIAL_LIFETIME_SECONDS,
+          preferred_region: 'eu-central'
+        }),
         // Read and reject redirect responses without forwarding the token.
         redirect: 'manual',
         signal: AbortSignal.timeout(3000)
