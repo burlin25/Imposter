@@ -34,7 +34,7 @@ const INITIAL_STATE: GameState = {
   gameCode: '',
   phase: GamePhase.HOME,
   players: [],
-  config: { mode: 'IN_PERSON', imposterCount: 1, cycles: 1 },
+  config: { mode: 'IN_PERSON', incognitoHost: true, imposterCount: 1, cycles: 1 },
   currentTurnIndex: 0,
   clueRound: 1,
   currentHostId: null,
@@ -234,7 +234,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const acceptSnapshot = (incoming: GameState) => {
     // DataConnections are reliable, but a reconnect can briefly leave two
     // connections alive. Never let an old snapshot send a client backwards.
-    const normalized = { ...incoming, syncVersion: incoming.syncVersion ?? 0 };
+    const normalized = { ...incoming, syncVersion: incoming.syncVersion ?? 0, config: { ...incoming.config, incognitoHost: true } };
     const isExpectedRoom = !expectedRoomRef.current || normalized.gameCode === expectedRoomRef.current;
     const isNewRoom = normalized.gameCode !== stateRef.current.gameCode;
     if (normalized.gameCode && isExpectedRoom && (isNewRoom || normalized.syncVersion > stateRef.current.syncVersion)) {
@@ -341,7 +341,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         case 'UPDATE_CONFIG':
             if (currentState.phase !== GamePhase.LOBBY) return currentState;
-            return { ...currentState, config: { ...currentState.config, ...action.config } };
+            return { ...currentState, config: { ...currentState.config, ...action.config, incognitoHost: true } };
         
         case 'ADD_BOT': {
              if (currentState.phase !== GamePhase.LOBBY) return currentState;
@@ -364,7 +364,7 @@ export const GameProvider: React.FC<{ children: React.ReactNode }> = ({ children
         case 'START_GAME': {
             if (currentState.phase !== GamePhase.LOBBY) return currentState;
             const connected = currentState.players.filter(p => !p.isDisconnected);
-            if (connected.length < 4) return currentState;
+            if (connected.length < 3) return currentState;
             audioService.playSfx('success');
             const hostId = connected[Math.floor(Math.random() * connected.length)].id;
             return {

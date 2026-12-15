@@ -5,11 +5,12 @@ const randomTile = () => Math.floor(Math.random() * TILES.length);
 
 export const SignalHunt: React.FC = () => {
   const [pattern, setPattern] = useState(() => [randomTile()]);
-  const [phase, setPhase] = useState<'ready' | 'watch' | 'repeat' | 'missed'>('ready');
+  const [phase, setPhase] = useState<'ready' | 'pause' | 'watch' | 'repeat' | 'missed'>('ready');
   const [frame, setFrame] = useState(0);
   const [matched, setMatched] = useState(0);
   const [pressedTile, setPressedTile] = useState<number | null>(null);
   const pressTimer = useRef<number | undefined>(undefined);
+  const startTimer = useRef<number | undefined>(undefined);
   const isWatching = phase === 'watch';
   const isWaitingToStart = phase === 'ready' || phase === 'missed';
   const litTile = isWaitingToStart ? pattern[0] : isWatching && frame % 2 === 1 ? pattern[(frame - 1) / 2] : null;
@@ -24,16 +25,24 @@ export const SignalHunt: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [isWatching, frame, pattern.length]);
 
-  useEffect(() => () => window.clearTimeout(pressTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(pressTimer.current);
+    window.clearTimeout(startTimer.current);
+  }, []);
 
   const playPattern = () => {
     setFrame(0);
     setMatched(0);
-    setPhase('watch');
+    setPhase('pause');
+    window.clearTimeout(startTimer.current);
+    startTimer.current = window.setTimeout(() => {
+      setFrame(0);
+      setPhase('watch');
+    }, 750);
   };
 
   const tapTile = (tile: number) => {
-    if (isWatching) return;
+    if (isWatching || phase === 'pause') return;
     window.clearTimeout(pressTimer.current);
     setPressedTile(tile);
     pressTimer.current = window.setTimeout(() => setPressedTile(null), 140);
@@ -55,6 +64,7 @@ export const SignalHunt: React.FC = () => {
 
   const instruction = {
     ready: 'Tap the lit square to play.',
+    pause: 'Get ready… watch the pattern.',
     watch: 'Watch the pattern.',
     repeat: 'Repeat the pattern in order.',
     missed: 'Missed it! Tap the lit square to try again.'

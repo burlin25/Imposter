@@ -10,7 +10,7 @@ Once GitHub Pages finishes its first deployment, play the latest version here:
 
 ## How to Play
 
-1. Create a room and share its code with friends. You need at least four players, including the moderator; bots can fill open spots.
+1. Create a room and share its code with friends. You need at least three players; every round is anonymous so the host can compete too. Bots can fill open spots.
 2. The round's moderator chooses a topic and category. Innocents see the topic, while the imposter only sees the category.
 3. Share clues out loud in Party mode or take turns typing them in Remote mode.
 4. Vote for the player you suspect. The imposter gets a final chance to guess the topic before scores are awarded.
@@ -35,7 +35,7 @@ npm ci
 npm run dev
 ```
 
-Open the local URL printed in your terminal. No API key or paid API service is required. Topics, clues, and bot replies use local fallback responses, so public builds do not contain provider credentials.
+Open the local URL printed in your terminal. No API key is required to start the game; automatic suggestions and bots use basic fallback responses when no external service is configured.
 
 ## Build and Check
 
