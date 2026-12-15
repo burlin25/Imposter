@@ -9,10 +9,11 @@ export const SignalHunt: React.FC = () => {
   const [frame, setFrame] = useState(0);
   const [matched, setMatched] = useState(0);
   const [pressedTile, setPressedTile] = useState<number | null>(null);
+  const [missedTile, setMissedTile] = useState<number | null>(null);
   const pressTimer = useRef<number | undefined>(undefined);
   const startTimer = useRef<number | undefined>(undefined);
   const isWatching = phase === 'watch';
-  const isWaitingToStart = phase === 'ready' || phase === 'missed';
+  const isWaitingToStart = phase === 'ready';
   const litTile = isWaitingToStart ? pattern[0] : isWatching && frame % 2 === 1 ? pattern[(frame - 1) / 2] : null;
 
   useEffect(() => {
@@ -41,19 +42,36 @@ export const SignalHunt: React.FC = () => {
     }, 750);
   };
 
+  const showTryAgain = (tile: number) => {
+    setMissedTile(tile);
+    setPhase('missed');
+    window.clearTimeout(startTimer.current);
+    startTimer.current = window.setTimeout(() => {
+      setMissedTile(null);
+      setPhase('ready');
+    }, 850);
+  };
+
   const tapTile = (tile: number) => {
     if (isWatching || phase === 'pause') return;
     window.clearTimeout(pressTimer.current);
     setPressedTile(tile);
     pressTimer.current = window.setTimeout(() => setPressedTile(null), 140);
     if (isWaitingToStart) {
-      if (tile === litTile) playPattern();
+      if (tile === litTile) {
+        // The first example tap starts the real game at round two. Players
+        // should not have to repeat the one-square demo a second time.
+        setPattern([randomTile(), randomTile()]);
+        playPattern();
+      } else {
+        showTryAgain(tile);
+      }
       return;
     }
 
     if (tile !== pattern[matched]) {
       setPattern([randomTile()]);
-      setPhase('missed');
+      showTryAgain(tile);
     } else if (matched + 1 === pattern.length) {
       setPattern([...pattern, randomTile()]);
       playPattern();
@@ -67,7 +85,7 @@ export const SignalHunt: React.FC = () => {
     pause: 'Get ready… watch the pattern.',
     watch: 'Watch the pattern.',
     repeat: 'Repeat the pattern in order.',
-    missed: 'Missed it! Tap the lit square to try again.'
+    missed: 'Try again.'
   }[phase];
 
   return (
@@ -80,7 +98,7 @@ export const SignalHunt: React.FC = () => {
             aria-label={tile === litTile || tile === pressedTile ? `Tile ${tile + 1}, lit` : `Tile ${tile + 1}`}
             aria-disabled={isWatching}
             onClick={() => tapTile(tile)}
-            className={`aspect-square touch-manipulation rounded-xl border transition duration-75 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${tile === pressedTile ? 'scale-95' : ''} ${tile === litTile || tile === pressedTile ? 'border-cyan-100 bg-cyan-300 shadow-[0_0_20px_rgba(103,232,249,0.4)]' : 'border-slate-600 bg-slate-800'}`}
+            className={`aspect-square touch-manipulation rounded-xl border transition duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${tile === pressedTile ? 'scale-95' : ''} ${tile === missedTile ? 'border-red-200 bg-red-500 shadow-[0_0_20px_rgba(248,113,113,0.55)] blur-[2px]' : tile === litTile ? 'border-green-100 bg-green-400 shadow-[0_0_20px_rgba(74,222,128,0.5)]' : tile === pressedTile ? 'border-cyan-100 bg-cyan-300 shadow-[0_0_20px_rgba(103,232,249,0.4)]' : 'border-slate-600 bg-slate-800'}`}
           />
         ))}
       </div>
