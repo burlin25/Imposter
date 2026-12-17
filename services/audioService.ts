@@ -1,4 +1,5 @@
-class AudioService {
+export class AudioService {
+  private musicGeneration = 0;
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -11,8 +12,10 @@ class AudioService {
   private isStarted = false;
 
   constructor() {
-    this.isMusicMuted = localStorage.getItem('game_music_muted') === 'true';
-    this.isSfxMuted = localStorage.getItem('game_sfx_muted') === 'true';
+    try {
+      this.isMusicMuted = localStorage.getItem('game_music_muted') === 'true';
+      this.isSfxMuted = localStorage.getItem('game_sfx_muted') === 'true';
+    } catch { /* Preferences remain session-local when storage is unavailable. */ }
   }
 
   private async initContext() {
@@ -42,20 +45,15 @@ class AudioService {
 
   toggleMusicMute(): boolean {
     this.isMusicMuted = !this.isMusicMuted;
-    localStorage.setItem('game_music_muted', String(this.isMusicMuted));
-    if (this.musicGain && this.ctx) {
-      const now = this.ctx.currentTime;
-      this.musicGain.gain.cancelScheduledValues(now);
-      this.musicGain.gain.setTargetAtTime(this.isMusicMuted ? 0.0001 : 0.1, now, 0.08);
-    } else if (!this.isMusicMuted && this.isStarted) {
-      this.playMusic(this.musicType);
-    }
+    try { localStorage.setItem('game_music_muted', String(this.isMusicMuted)); } catch {}
+    if (this.isMusicMuted) this.stopMusic();
+    else void this.playMusic(this.musicType);
     return this.isMusicMuted;
   }
 
   toggleSfxMute(): boolean {
     this.isSfxMuted = !this.isSfxMuted;
-    localStorage.setItem('game_sfx_muted', String(this.isSfxMuted));
+    try { localStorage.setItem('game_sfx_muted', String(this.isSfxMuted)); } catch {}
     return this.isSfxMuted;
   }
 
@@ -63,6 +61,7 @@ class AudioService {
   getSfxMuted(): boolean { return this.isSfxMuted; }
 
   private stopMusic() {
+    this.musicGeneration += 1;
     if (this.musicTimer !== null) {
       window.clearTimeout(this.musicTimer);
       this.musicTimer = null;
@@ -78,10 +77,12 @@ class AudioService {
   }
 
   async playMusic(type: 'lobby' | 'game' = 'game') {
-    await this.initContext();
     this.musicType = type;
-    if (this.isMusicMuted || !this.ctx || !this.masterGain) return;
-    if (this.musicGain) this.stopMusic();
+    this.stopMusic();
+    const generation = this.musicGeneration;
+    if (this.isMusicMuted) return;
+    await this.initContext();
+    if (generation !== this.musicGeneration || this.isMusicMuted || !this.ctx || !this.masterGain) return;
 
     this.musicStep = 0;
     this.musicGain = this.ctx.createGain();
